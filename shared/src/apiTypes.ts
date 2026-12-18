@@ -103,7 +103,7 @@ export const HubSettingsResponseSchema = z.object({
     translateInputByDefault: z.boolean(),
     /** How a `deliveryMode: 'default'` message reaches a running turn. Absent on older hubs (queue). */
     followUpDefault: MessageDeliveryModeSchema.optional(),
-    /** Agent title naming vs renaming policy (default allow_rename). */
+    /** Agent title naming vs renaming policy (hub default name_once). */
     agentTitlePolicy: AgentTitlePolicySchema,
     peerSpawnDefaults: ResolvedPeerSpawnDefaultsSchema
 })
@@ -854,12 +854,37 @@ export const BranchConversationRequestSchema = z.object({
 export type BranchConversationRequest = z.infer<typeof BranchConversationRequestSchema>
 export type BranchConversationResponse = { sessionId: string; warning?: string }
 
+export const deepSeekReplyLimits = [8192, 16384, 32768, 65536, 131072] as const
+export type DeepSeekReplyLimit = typeof deepSeekReplyLimits[number]
+export type DeepSeekReplySettings = {
+    tokens: DeepSeekReplyLimit
+    progress: { phase: 'waiting' | 'generating'; elapsed: number; tokens: DeepSeekReplyLimit } | null
+}
+
+export type DeepSeekForkProgress = {
+    phase: 'opening' | 'waiting' | 'reading' | 'copying' | 'verifying' | 'syncing' | 'complete' | 'failed' | 'snapshot' | 'indexing' | 'catalog' | 'integrity'
+    done?: number
+    records?: number
+    turns?: number
+    total?: number
+    sessionId?: string
+    error?: string
+}
+
 export const ForkConversationRequestSchema = z.object({
+    searchableHistory: z.literal(true).optional(),
+    progressId: z.string().uuid().optional(),
+    reopenForDeepSeek: z.literal(true).optional(),
+    targetProvider: z.literal('deepseek1214').optional(),
     messageLocalId: z.string().min(1).optional(),
     latestCompleted: z.boolean().optional(),
     /** Echo of the fork-preview boundary; absent keeps the legacy behavior. */
     boundary: ForkBoundarySchema.optional()
 }).refine(value => !(value.messageLocalId && value.latestCompleted), { message: 'Choose one fork boundary mode' })
+    .refine(value => !value.searchableHistory || (!!value.targetProvider && !!value.progressId && !value.reopenForDeepSeek))
+    .refine(value => !(value.reopenForDeepSeek || value.progressId) || !!value.targetProvider)
+    .refine(value => !value.targetProvider || !(value.messageLocalId || value.latestCompleted || value.boundary),
+        { message: 'DeepSeek requires the full current thread' })
 
 export type ForkConversationRequest = z.infer<typeof ForkConversationRequestSchema>
 

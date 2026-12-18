@@ -80,6 +80,8 @@ type SessionActionMenuProps = {
     /** Present only when the hub has a translation provider configured. */
     onToggleTranslateInput?: () => void
     translateInputEnabled?: boolean
+    deepSeekBusy?: boolean
+    onDeepSeekFork?: () => void
     onForkSession?: () => void
     forkDisabledReason?: string
     onSyncCodex?: () => void
@@ -284,6 +286,7 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
         readTarget,
         onToggleTranslateInput,
         translateInputEnabled = false,
+        deepSeekBusy, onDeepSeekFork,
         onForkSession,
         forkDisabledReason,
         onSyncCodex,
@@ -454,6 +457,12 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
                     {t('session.action.copyReference')}
                 </button>
 
+                {onDeepSeekFork && <button type="button" role="menuitem"
+                    className={`${baseItemClassName} hover:bg-[var(--app-subtle-bg)]`}
+                    disabled={deepSeekBusy} onClick={onDeepSeekFork}>
+                    <ForkIcon className="h-[18px] w-[18px] text-[var(--app-hint)]" />
+                    {deepSeekBusy ? 'Fork with DeepSeek 1214 · Wait for idle' : 'Fork with DeepSeek 1214'}
+                </button>}
                 {onForkSession || forkDisabledReason ? (
                     <>
                         <button

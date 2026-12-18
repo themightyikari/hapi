@@ -2,7 +2,7 @@ import type { Database } from 'bun:sqlite'
 import { prepareCached } from './statementCache'
 import { bumpSessionDeletionEpoch } from './sessionInvalidation'
 import { randomUUID } from 'node:crypto'
-import { preserveSessionTitle } from './sessionTitleLock'
+import { isNameOnceTitlePolicyEnabled, metadataHasDurableTitle, preserveSessionTitle } from './sessionTitleLock'
 
 import type { StoredSession, VersionedUpdateResult } from './types'
 import { safeJsonParse } from './json'
@@ -87,6 +87,7 @@ const SIMPLE_RESUME_TOKENS = [
 // Hub-owned metadata that must survive sparse CLI metadata replacements.
 // `null` remains the explicit-clear sentinel handled by carryForwardIfMissing.
 const HUB_OWNED_METADATA_FIELDS = [
+    'deepSeekArchive',
     'codexArchivedFork',
     'codexResumePending',
     'titleSuggestionAutoAttemptedAt',
@@ -571,15 +572,17 @@ export function updateSessionMetadata(
             const prior = existing.metadata
             const sourceTitle = options?.inheritTitleLockFrom
                 ? getSessionByNamespace(db, options.inheritTitleLockFrom, namespace)?.metadata : null
-            const titleOwner = isPlainObject(prior) && prior.titleLocked === true ? prior
-                : isPlainObject(sourceTitle) && sourceTitle.titleLocked === true ? sourceTitle : prior
-            // Hub title carry-forward on resume/dedup must not look like an agent
-            // rename under name_once (would consume the naming shot), while still
-            // protecting a locked source/destination title (#2831).
-            const titleOptions = options?.inheritTitleLockFrom
-                ? { ...options, hubTitleTransfer: true }
-                : options
-            let merged = preserveSessionTitle(titleOwner, mergeSessionMetadata(prior, metadata), titleOptions)
+            // A replacement row may already have an automatic lock on its
+            // bootstrap label. Prefer the original chat over that label, but
+            // keep an explicit destination padlock and independent imports.
+            const pinnedDestination = isPlainObject(prior) && prior.titleLocked === true
+                && prior.titleLockSource !== 'name_once'
+            const carrySource = isPlainObject(sourceTitle) && (
+                sourceTitle.titleLocked === true
+                || (isNameOnceTitlePolicyEnabled() && sourceTitle.titleLocked !== false && metadataHasDurableTitle(sourceTitle))
+            )
+            const titleOwner = !pinnedDestination && carrySource ? sourceTitle : prior
+            let merged = preserveSessionTitle(titleOwner, mergeSessionMetadata(prior, metadata), options)
 
             // #1911 M1: unauthorized un-archive of hub-archived rows.
             // Return success + merge-preserved archive fields — NOT version-mismatch

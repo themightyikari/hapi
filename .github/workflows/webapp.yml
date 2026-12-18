@@ -20,6 +20,8 @@ concurrency:
 
 jobs:
     build:
+        # This workflow targets the upstream app.hapi.run domain.
+        if: github.repository == 'tiann/hapi'
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v4

@@ -369,7 +369,8 @@ export class RpcGateway {
                     forkSession: forkSession === true,
                     resumeSessionAt
                 },
-                agent === 'codex' ? CODEX_SPAWN_RPC_TIMEOUT_MS : DEFAULT_RPC_TIMEOUT_MS
+                agent === 'codex' && reservedSessionId && model === 'DeepSeek-V4.1-Flash-1214' ? 15 * 60_000
+                    : agent === 'codex' ? CODEX_SPAWN_RPC_TIMEOUT_MS : DEFAULT_RPC_TIMEOUT_MS
             )
             if (result && typeof result === 'object') {
                 const obj = result as Record<string, unknown>
@@ -800,13 +801,13 @@ export class RpcGateway {
 
     async forkConversation(
         sessionId: string,
-        params: { messageLocalId?: string; latestCompleted?: boolean; lastTurnId?: string }
+        params: { messageLocalId?: string; latestCompleted?: boolean; lastTurnId?: string; targetProvider?: 'deepseek1214' }
     ): Promise<import('@hapi/protocol/apiTypes').ForkConversationRpcResponse> {
         return await this.sessionRpc(
             sessionId,
             RPC_METHODS.ForkConversation,
             params,
-            120_000
+            params.targetProvider ? 15 * 60_000 : 120_000
         ) as import('@hapi/protocol/apiTypes').ForkConversationRpcResponse
     }
 

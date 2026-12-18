@@ -499,6 +499,57 @@ describe('optional bounded history replay', () => {
         } finally { request.mockRestore(); vi.unstubAllEnvs(); }
     });
 });
+describe('DeepSeek forks', () => {
+    afterEach(() => vi.unstubAllEnvs())
+    it('stops on an incompatible page before reading the rest of a large thread', async () => {
+        const create = vi.fn<RootHost['create']>()
+        const f = await fixture({ create })
+        await f.root.activate()
+        vi.stubEnv('HAPI_DEEPSEEK_FORK', '1')
+        const request = vi.spyOn(f.root.client, 'request')
+        request.mockResolvedValueOnce({ thread: { id: 'thread', historyMode: 'paginated' } })
+            .mockResolvedValueOnce({ data: [{ id: 'a', status: 'completed', items: [{ type: 'contextCompaction' }] }], nextCursor: 'more' })
+        try {
+            await expect(f.rpc.get(RPC_METHODS.ForkConversation)!({ targetProvider: 'deepseek1214' })).rejects.toThrow('uncompacted')
+            expect(request.mock.calls.filter(([method]) => method === 'thread/turns/list')).toHaveLength(1)
+            expect(create).not.toHaveBeenCalled()
+        } finally { request.mockRestore() }
+    })
+    it('requires opt-in, complete turns and the original history', async () => {
+        const create = vi.fn<RootHost['create']>()
+        const f = await fixture({ create })
+        await f.root.activate()
+        const fork = () => f.rpc.get(RPC_METHODS.ForkConversation)!({ targetProvider: 'deepseek1214' })
+        vi.stubEnv('HAPI_DEEPSEEK_FORK', '0')
+        await expect(fork()).rejects.toThrow('idle')
+        vi.stubEnv('HAPI_DEEPSEEK_FORK', '1')
+        f.native.thread.turns = [{ id: 'a', status: 'completed', items: [{ type: 'contextCompaction' }] }]
+        await expect(fork()).rejects.toThrow('uncompacted')
+        f.native.thread.turns = [{ id: 'a', status: 'interrupted', items: [] }]
+        await expect(fork()).rejects.toThrow('complete')
+        expect(create).not.toHaveBeenCalled()
+    })
+    it('sends the chosen provider only to the independent child and verifies its turns', async () => {
+        vi.stubEnv('HAPI_DEEPSEEK_FORK', '1')
+        const turns = [{ id: 'a', status: 'completed', items: [] }]
+        const model = 'DeepSeek-V4.1-Flash-1214'
+        const create = vi.fn<RootHost['create']>(async () => ({
+            threadId: 'copy', session: { sessionId: 'branch' }, settingsNative: { model },
+            readThread: async () => ({ modelProvider: 'deepseek1214', turns })
+        }) as unknown as SharedCodexRoot)
+        const f = await fixture({ create })
+        f.native.thread.turns = turns
+        await f.root.activate()
+        await expect(f.rpc.get(RPC_METHODS.ForkConversation)!({ targetProvider: 'deepseek1214' }))
+            .resolves.toEqual({ sessionId: 'branch', nativeSessionId: 'copy' })
+        expect(create).toHaveBeenCalledWith('thread/fork', expect.objectContaining({
+            model, modelProvider: 'deepseek1214', threadId: 'thread'
+        }), f.root)
+        expect(f.root.threadId).toBe('thread')
+        expect(f.root.freshParams().model).toBe('mock')
+    })
+})
+
 describe('historical fork during generation', () => {
     it('rejects steered and unknown-status boundaries before creating a child', async () => {
         const create = vi.fn<RootHost['create']>()

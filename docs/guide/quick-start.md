@@ -4,6 +4,8 @@ description: "Install HAPI, start a hub with the built-in relay, and control you
 
 # Quick Start
 
+> **Using the DeepSeek fork?** Follow the [Mac build and setup guide](./deepseek-codex-lab.md) for this fork’s web controls and adapter. The package commands below install upstream HAPI.
+
 <Steps>
 
 ## Install HAPI

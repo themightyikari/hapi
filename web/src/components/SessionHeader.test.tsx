@@ -95,6 +95,84 @@ describe('resolveSessionHeaderMachineLabel', () => {
 })
 
 describe('SessionHeader', () => {
+    it.each([true, false])('offers one confirmed action for an older Codex worker (active=%s)', async active => {
+        const api = {
+            getMachines: vi.fn().mockResolvedValue({ machines: [{ id: 'mac', active: true,
+                metadata: { host: 'Mac', capabilities: ['deepseek-fork-v1'] } }] }),
+            getScratchlist: vi.fn().mockResolvedValue({ entries: [] }),
+            forkToDeepSeek: vi.fn().mockResolvedValue({ sessionId: 'copy' })
+        } as unknown as ApiClient
+        renderHeaderWithApi(baseSession({ active, metadata: {
+            flavor: 'codex', path: '/repo', host: 'Mac', machineId: 'mac', codexSessionId: 'native',
+            capabilities: { conversationHistory: { forkCurrent: true, forkAtMessage: true, rewindToMessage: false } }
+        } }), api)
+        fireEvent.click(screen.getByRole('button', { name: /More/ }))
+        fireEvent.click(await screen.findByRole('menuitem', { name: /Fork with DeepSeek/ }))
+        expect(api.forkToDeepSeek).not.toHaveBeenCalled()
+        fireEvent.click(screen.getByRole('button', { name: active ? 'Create fork' : 'Reopen and fork' }))
+        await waitFor(() => expect(api.forkToDeepSeek).toHaveBeenCalledWith('session-1', !active, expect.any(Function)))
+    })
+    it('starts a searchable copy without reopening a closed source and reports measured progress', async () => {
+        const api = {
+            getMachines: vi.fn().mockResolvedValue({ machines: [{ id: 'mac', active: true,
+                metadata: { host: 'Mac', capabilities: ['deepseek-fork-v1','deepseek-archive-v1'] } }] }),
+            getScratchlist: vi.fn().mockResolvedValue({ entries: [] }),
+            forkToDeepSeek: vi.fn((_id, _reopen, report) => new Promise(() => {
+                report({ phase: 'catalog', done: 250, total: 1000, records: 320 })
+            }))
+        } as unknown as ApiClient
+        renderHeaderWithApi(baseSession({ active: false, metadata: {
+            flavor: 'codex', path: '/repo', host: 'Mac', machineId: 'mac', codexSessionId: 'native'
+        } }), api)
+        fireEvent.click(screen.getByRole('button', { name: /More/ }))
+        fireEvent.click(await screen.findByRole('menuitem', { name: /Fork with DeepSeek/ }))
+        fireEvent.click(screen.getByRole('checkbox', { name: /Searchable archive/ }))
+        fireEvent.click(screen.getByRole('button', { name: 'Create archive copy' }))
+        expect(api.forkToDeepSeek).toHaveBeenCalledWith('session-1', false, expect.any(Function), true)
+        expect(screen.getByRole('progressbar').getAttribute('aria-valuetext')).toContain('25%')
+        expect(screen.getByText(/320 searchable entries/)).toBeTruthy()
+    })
+    it('shows the actual fork phase, count and failure without starting a second copy', async () => {
+        let reject!: (error: Error) => void
+        const api = {
+            getMachines: vi.fn().mockResolvedValue({ machines: [] }),
+            getScratchlist: vi.fn().mockResolvedValue({ entries: [] }),
+            forkToDeepSeek: vi.fn((_id, _reopen, report) => new Promise((_resolve, fail) => {
+                reject = fail
+                report({ phase: 'verifying', turns: 12, total: 36 })
+            }))
+        } as unknown as ApiClient
+        renderHeaderWithApi(baseSession({ metadata: {
+            flavor: 'codex', path: '/repo', host: 'test', capabilities: { deepSeekFork: true }
+        } }), api)
+        fireEvent.click(screen.getByRole('button', { name: /More/ }))
+        fireEvent.click(screen.getByRole('menuitem', { name: /Fork with DeepSeek/ }))
+        fireEvent.click(screen.getByRole('button', { name: 'Create fork' }))
+        expect(screen.getByRole('progressbar').getAttribute('aria-valuetext')).toContain('Step 4')
+        expect(screen.getByText(/12 of 36 turns verified/)).toBeTruthy()
+        fireEvent.click(screen.getAllByRole('button', { name: /Close/ })[0])
+        fireEvent.click(screen.getByRole('button', { name: /DeepSeek · Verifying/ }))
+        expect(screen.getByText(/12 of 36 turns verified/)).toBeTruthy()
+        await act(async () => reject(new Error('Compacted history')))
+        expect(screen.queryByRole('progressbar')).toBeNull()
+        expect(screen.getByText('Compacted history')).toBeTruthy()
+        expect(api.forkToDeepSeek).toHaveBeenCalledTimes(1)
+    })
+    it('requires confirmation before requesting the separate DeepSeek child', async () => {
+        const api = {
+            getMachines: vi.fn().mockResolvedValue({ machines: [] }),
+            getScratchlist: vi.fn().mockResolvedValue({ entries: [] }),
+            forkToDeepSeek: vi.fn().mockResolvedValue({ sessionId: 'copy' })
+        } as unknown as ApiClient
+        renderHeaderWithApi(baseSession({ active: true, metadata: {
+            flavor: 'codex', path: '/repo', host: 'test', capabilities: { deepSeekFork: true }
+        } }), api)
+        fireEvent.click(screen.getByRole('button', { name: /More/ }))
+        fireEvent.click(screen.getByRole('menuitem', { name: /Fork with DeepSeek/ }))
+        expect(api.forkToDeepSeek).not.toHaveBeenCalled()
+        fireEvent.click(screen.getByRole('button', { name: 'Create fork' }))
+        await waitFor(() => expect(api.forkToDeepSeek).toHaveBeenCalledWith('session-1', false, expect.any(Function)))
+    })
     it('does not offer manual Codex sync while the HAPI session is active', () => {
         const api = {
             getMachines: vi.fn().mockResolvedValue({ machines: [] }),

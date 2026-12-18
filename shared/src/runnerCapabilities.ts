@@ -30,6 +30,8 @@ export type RunnerCapabilities = typeof RUNNER_CAPABILITIES
  */
 export const MACHINE_CAPABILITIES = {
     ForkArchivedCodex: 'fork-archived-codex',
+    DeepSeekFork: 'deepseek-fork-v1',
+    DeepSeekArchive: 'deepseek-archive-v1',
     AgentAvailability: RPC_METHODS.AgentAvailability,
     AgentQuotas: RPC_METHODS.AgentQuotas,
     CursorChatStoreStatus: RPC_METHODS.CursorChatStoreStatus,

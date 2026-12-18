@@ -1,3 +1,5 @@
+import { DeepSeekForkDialog } from '@/components/DeepSeekForkDialog'
+import { DeepSeekReplyControl } from '@/components/DeepSeekReplyControl'
 import { isLiveLifecycleState } from '@hapi/protocol/sessionLifecycle'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { NativeAppPromoButton } from '@/components/NativeAppPromo'
@@ -34,6 +36,7 @@ import {
     resolveGithubPrChipDisplay
 } from '@hapi/protocol'
 import { formatGithubPrChipDetailParts } from '@/components/SessionPrChip'
+import { MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
 import { useMachines } from '@/hooks/queries/useMachines'
 import { useMachineLabels } from '@/hooks/useMachineLabels'
 import { formatAbsoluteDateTime, formatRelativeTime } from '@/lib/relativeTime'
@@ -225,6 +228,17 @@ export function SessionHeader(props: {
         ? session.metadata.piSessionId?.trim() || null
         : null
     const { machines } = useMachines(api, Boolean(api))
+    const runnerCanFork = machines.some(m => m.id === session.metadata?.machineId && m.active
+        && m.metadata?.capabilities?.includes(MACHINE_CAPABILITIES.DeepSeekFork))
+    const canArchiveFork = machines.some(m => m.id === session.metadata?.machineId && m.active
+        && m.metadata?.capabilities?.includes(MACHINE_CAPABILITIES.DeepSeekArchive)) && !!codexSessionId
+    const directFork = session.active && session.metadata?.capabilities?.deepSeekFork === true
+    const canForkDeepSeek = api && session.metadata?.flavor === 'codex' && !session.metadata.codexRuntime
+        && session.metadata.capabilities?.deepSeekFork !== false && session.model !== 'DeepSeek-V4.1-Flash-1214'
+        && (directFork || (runnerCanFork && codexSessionId
+            && (!session.active || session.metadata.capabilities?.conversationHistory?.forkCurrent)))
+    const forkBusy = session.thinking || session.derivedToolWork || !!session.backgroundTaskCount
+        || !!Object.keys(session.agentState?.requests ?? {}).length
     const machineLabelsById = useMachineLabels(machines)
     const machineLabel = useMemo(
         () => resolveSessionHeaderMachineLabel(session, machineLabelsById),
@@ -289,6 +303,7 @@ export function SessionHeader(props: {
     )
     const isArchiving = useIsMutating({ mutationKey: sessionArchiveMutationKey(session.id), exact: true }) > 0
     const isPending = isActionPending || isArchiving
+    const [forkSource, setForkSource] = useState<{ id: string; reopen: boolean } | null>(null)
     const [reopenError, setReopenError] = useState<string | null>(null)
 
     const handleSetPinMode = async (mode: 'none' | 'project' | 'global') => {
@@ -605,7 +620,23 @@ export function SessionHeader(props: {
                 </div>
             </div>
 
+            {api && session.metadata?.flavor === 'codex' && session.metadata.codexSessionId
+                && session.model === 'DeepSeek-V4.1-Flash-1214' &&
+                <DeepSeekReplyControl key={session.id} api={api} id={session.id} busy={!!session.thinking} />}
+            {session.metadata?.deepSeekArchive && session.metadata.forkedFrom && session.metadata.codexSessionId &&
+                <div className="mx-auto flex w-full max-w-content items-center justify-between gap-2 px-3 pb-2 text-xs">
+                    <span className="truncate text-[var(--app-hint)]">Searchable archive{session.metadata.deepSeekProgress?.records
+                        ? ' · ' + session.metadata.deepSeekProgress.records.toLocaleString() + ' entries' : ''}</span>
+                    <a className="shrink-0 font-medium text-[var(--app-link)] underline underline-offset-2"
+                        href={'/sessions/' + encodeURIComponent(session.metadata.forkedFrom)} target="_blank" rel="noopener noreferrer">View original ↗</a>
+                </div>}
+            {forkSource?.id === session.id && api && <DeepSeekForkDialog api={api} source={forkSource}
+                archiveAvailable={canArchiveFork} direct={directFork} disabled={forkBusy || !canForkDeepSeek}
+                close={() => setForkSource(null)} openChild={onSessionReopened} />}
             <SessionActionMenu
+                deepSeekBusy={forkBusy}
+                onDeepSeekFork={canForkDeepSeek
+                    ? () => { setMenuOpen(false); setForkSource({ id: session.id, reopen: !session.active }) } : undefined}
                 isOpen={menuOpen}
                 onClose={() => setMenuOpen(false)}
                 sessionId={session.id}

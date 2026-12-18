@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 230" width="1000" height="230" role="img" aria-labelledby="title desc">
+  <title id="title">One project, two independent conversations</title>
+  <desc id="desc">A Codex thread continues after a fork. DeepSeek starts a second conversation using either the native thread or a searchable archive. Both use the same project files.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2=".5">
+      <stop stop-color="#0d1728"/><stop offset="1" stop-color="#101e31"/>
+    </linearGradient>
+    <linearGradient id="branch" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#60e6c4"/><stop offset="1" stop-color="#a4acff"/>
+    </linearGradient>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="10" cy="10" r="1" fill="#92a7c7" opacity=".13"/>
+    </pattern>
+  </defs>
+  <rect width="1000" height="230" rx="18" fill="url(#bg)"/>
+  <rect width="1000" height="230" rx="18" fill="url(#dots)"/>
+  <g fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M56 64H572m-11-11 11 11-11 11" stroke="#60e6c4"/>
+    <path d="M234 64c52 0 42 101 108 101" stroke="url(#branch)"/>
+    <path d="M342 165H572m-11-11 11 11-11 11" stroke="#a4acff"/>
+    <g fill="#0d1728" stroke="#60e6c4">
+      <circle cx="56" cy="64" r="8"/><circle cx="145" cy="64" r="8"/>
+      <circle cx="234" cy="64" r="13" fill="#60e6c4"/><circle cx="356" cy="64" r="8"/>
+      <circle cx="454" cy="64" r="8"/>
+    </g>
+    <g fill="#0d1728" stroke="#a4acff">
+      <circle cx="356" cy="165" r="8"/><circle cx="454" cy="165" r="8"/>
+    </g>
+  </g>
+  <g font-family="Inter,Segoe UI,Arial,sans-serif" font-size="20" fill="#c2d0e4">
+    <text x="48" y="117" font-size="21" font-weight="600">Shared history</text>
+    <text x="609" y="59" fill="#60e6c4" font-size="27" font-weight="700">Codex</text>
+    <text x="609" y="88">Continue the original thread</text>
+    <text x="609" y="160" fill="#b1baff" font-size="27" font-weight="700">DeepSeek</text>
+    <text x="609" y="189">Native fork or searchable archive</text>
+  </g>
+</svg>

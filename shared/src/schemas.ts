@@ -53,6 +53,7 @@ export type OpencodeClearOperation = z.infer<typeof OpencodeClearOperationSchema
 
 const SessionCapabilitiesSchema = z.object({
     concurrentClients: z.boolean().optional(),
+    deepSeekFork: z.boolean().optional(),
     terminal: z.boolean().optional(),
     /** Claude runner keeps an automatic steer queued while a decision is open. */
     automaticSteer: z.boolean().optional(),
@@ -218,6 +219,14 @@ export const MetadataSchema = z.object({
     // (`claude --resume <id> --fork-session`). Lets the web list mark the new
     // session as a branch of `<id>` instead of an unrelated duplicate.
     forkedFrom: z.string().optional(),
+    deepSeekSourceThreadId: z.string().optional(),
+    deepSeekArchive: z.boolean().optional(),
+    deepSeekProgress: z.object({
+        phase: z.enum(['reading', 'copying', 'verifying', 'syncing', 'failed', 'snapshot', 'indexing', 'catalog', 'integrity']),
+        done: z.number().int().nonnegative().optional(), records: z.number().int().nonnegative().optional(),
+        turns: z.number().int().nonnegative().optional(), total: z.number().int().positive().optional(),
+        error: z.string().max(300).optional()
+    }).optional(),
     // Hub-owned: id of the session that leads this session's group. Set when a
     // session is created by spawn_peer. Groups are exactly two levels: a member
     // spawned by another member records that member's leader, never the member.

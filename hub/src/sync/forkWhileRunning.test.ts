@@ -23,6 +23,39 @@ function fixture(flavor = 'codex') {
 }
 
 describe('historical forks while the source runs', () => {
+    it('never archives a legacy worker, rejects busy sources and requires explicit reopen permission', async () => {
+        const { store, engine, rpc } = fixture()
+        try {
+            const s = engine.getOrCreateSession('older', { flavor: 'codex', machineId: 'mac', host: 'Mac', path: '/repo',
+                codexSessionId: 'native', capabilities: { conversationHistory: { forkCurrent: true, forkAtMessage: true, rewindToMessage: false } }
+            }, null, 'default')
+            engine.getOrCreateMachine('mac', { platform: 'darwin', host: 'Mac', happyCliVersion: 'test', capabilities: ['deepseek-fork-v1'] }, null, 'default')
+            engine.handleMachineAlive({ machineId: 'mac', time: Date.now() })
+            const fork = () => engine.forkConversation(s.id, 'default', undefined, false, undefined, 'deepseek1214')
+            expect(await fork()).toMatchObject({ type: 'error', message: expect.stringContaining('confirm reopening') })
+            engine.handleSessionAlive({ sid: s.id, time: Date.now(), thinking: true, mode: 'remote' })
+            expect(await fork()).toMatchObject({ type: 'error', message: 'Session is busy' })
+            engine.handleSessionAlive({ sid: s.id, time: Date.now() + 1, thinking: false, mode: 'remote' })
+            let launches = 0
+            rpc.spawnSession = async (...args) => {
+                launches++
+                expect(args[10]).toBe('read-only')
+                expect(args[17]).not.toBe(s.id)
+                return { type: 'error', childStarted: false, message: 'test failure' }
+            }
+            expect(await fork()).toMatchObject({ type: 'error', message: 'test failure' })
+            expect(launches).toBe(1)
+            expect(engine.getSession(s.id)?.active).toBe(true)
+            expect(engine.getSession(s.id)?.metadata?.codexSessionId).toBe('native')
+        } finally { engine.stop(); store.close() }
+    })
+    it('rejects DeepSeek when there is no opted-in active owner', async () => {
+        const { store, engine, source } = fixture()
+        try {
+            const result = await engine.forkConversation(source.id, 'default', undefined, false, undefined, 'deepseek1214')
+            expect(result).toEqual({ type: 'error', message: 'This session cannot fork to DeepSeek.' })
+        } finally { engine.stop(); store.close() }
+    })
     it('copies only the historical prefix even when the source receives events during native fork', async () => {
         const { store, engine, source, rpc } = fixture()
         try {

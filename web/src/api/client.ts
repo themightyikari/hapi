@@ -958,6 +958,13 @@ export class ApiClient {
         )
     }
 
+    async deepSeekReply(sessionId: string, tokens?: import('@hapi/protocol/apiTypes').DeepSeekReplyLimit, signal?: AbortSignal) {
+        return this.request<import('@hapi/protocol/apiTypes').DeepSeekReplySettings>(
+            `/api/sessions/${encodeURIComponent(sessionId)}/deepseek-reply`,
+            tokens === undefined ? { cache: 'no-store', signal } : { method: 'PUT', body: JSON.stringify({ tokens }) }
+        )
+    }
+
     async abortSession(sessionId: string): Promise<void> {
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/abort`, {
             method: 'POST',
@@ -979,6 +986,57 @@ export class ApiClient {
         return await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/branch`, {
             method: 'POST', body: JSON.stringify(options)
         })
+    }
+
+    pendingDeepSeek(sessionId: string): { id: string; start: number; archive: boolean } | null {
+        try {
+            const value = JSON.parse(sessionStorage.getItem('hapi.deepseek.' + sessionId) || 'null')
+            return typeof value?.id === 'string' && /^[a-f0-9-]{36}$/.test(value.id) && Number.isFinite(value.start) ? value : null
+        } catch { return null }
+    }
+
+    async forkToDeepSeek(sessionId: string, reopenForDeepSeek: boolean,
+        onProgress: (progress: import('@hapi/protocol/apiTypes').DeepSeekForkProgress) => void,
+        searchableHistory = false) {
+        const path = `/api/sessions/${encodeURIComponent(sessionId)}`
+        const key = 'hapi.deepseek.' + sessionId
+        const pending = this.pendingDeepSeek(sessionId)
+        const progressId = pending?.id ?? crypto.randomUUID()
+        const clear = () => {
+            if (this.pendingDeepSeek(sessionId)?.id === progressId) {
+                try { sessionStorage.removeItem(key) } catch { /* storage disabled */ }
+            }
+        }
+        if (!pending) {
+            const result = await this.request<{ sessionId?: string; progressId?: string }>(path + '/fork', {
+                method: 'POST', body: JSON.stringify({ targetProvider: 'deepseek1214', searchableHistory: searchableHistory || undefined,
+                    reopenForDeepSeek: reopenForDeepSeek && !searchableHistory || undefined, progressId })
+            })
+            if (result.sessionId) return { sessionId: result.sessionId }
+            if (result.progressId !== progressId) throw new Error('Unable to track this copy. Check the chat list before retrying.')
+            try { sessionStorage.setItem(key, JSON.stringify({ id: progressId, start: Date.now(), archive: searchableHistory })) }
+            catch { /* progress still works in memory */ }
+        }
+        let misses = 0
+        for (;;) {
+            let progress: import('@hapi/protocol/apiTypes').DeepSeekForkProgress
+            try {
+                progress = await this.request(path + '/fork-progress/' + progressId, { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
+                misses = 0
+            } catch (error) {
+                if (error instanceof ApiError && error.status === 404) clear()
+                if ((error instanceof ApiError && error.status === 404) || ++misses >= 5) {
+                    throw new Error('Lost contact with HAPI. The copy may still finish. Check your chat list before retrying.')
+                }
+                await new Promise(resolve => setTimeout(resolve, 2000))
+                continue
+            }
+            if (progress.phase === 'failed' || progress.phase === 'complete') clear()
+            if (progress.phase === 'failed') throw new Error(progress.error || 'The fork failed.')
+            if (progress.phase === 'complete' && progress.sessionId) return { sessionId: progress.sessionId }
+            onProgress(progress)
+            await new Promise(resolve => setTimeout(resolve, 1000))
+        }
     }
 
     async forkConversation(sessionId: string, messageLocalId?: string, latestCompleted = false, boundary?: ForkBoundary): Promise<{ sessionId: string }> {

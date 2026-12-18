@@ -17,6 +17,8 @@ type ConfirmDialogProps = {
     confirmLabel: string
     confirmingLabel: string
     onConfirm: () => Promise<void>
+    optionsContent?: import('react').ReactNode
+    pendingContent?: import('react').ReactNode
     isPending: boolean
     isConfirmDisabled?: boolean
     allowDismissWhilePending?: boolean
@@ -99,6 +101,8 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
                     </DialogDescription>
                 </DialogHeader>
 
+                {!isPending && props.optionsContent}
+                {isPending && props.pendingContent}
                 {error ? (
                     <div className="mt-3 rounded-md bg-red-50 p-3 text-sm text-red-600 dark:bg-red-900/20 dark:text-red-400">
                         {error}

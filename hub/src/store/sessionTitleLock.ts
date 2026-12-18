@@ -3,11 +3,6 @@ type TitleWriteOptions = {
     titleLocked?: boolean
     /** Override process-wide name-once policy for tests. */
     nameOnce?: boolean
-    /**
-     * Hub resume/dedup title carry-forward: do not consume the name_once shot,
-     * but still honor an active title lock's protected fields (#2831).
-     */
-    hubTitleTransfer?: boolean
 }
 
 const record = (value: unknown): Record<string, unknown> | null =>
@@ -31,20 +26,14 @@ export function metadataSessionName(meta: Record<string, unknown> | null | undef
     return typeof meta.name === 'string' ? meta.name.trim() : ''
 }
 
-/**
- * Durable titles exclude provisional promptTitle (does not block naming).
- * Kept for callers/tests; name_once auto-lock uses {@link metadataSessionName} only so
- * hub-generated summary.text cannot consume the agent's single naming shot (#372).
- */
+// Match display priority, excluding provisional prompt, path and ID fallbacks.
+function durableTitle(meta: Record<string, unknown> | null | undefined): string {
+    const summary = record(meta?.summary)?.text
+    return metadataSessionName(meta) || (typeof summary === 'string' ? summary.trim() : '')
+}
+
 export function metadataHasDurableTitle(meta: Record<string, unknown> | null | undefined): boolean {
-    if (metadataSessionName(meta)) return true
-    if (!meta) return false
-    const summary = meta.summary
-    if (summary && typeof summary === 'object' && !Array.isArray(summary)) {
-        const text = (summary as { text?: unknown }).text
-        if (typeof text === 'string' && text.trim().length > 0) return true
-    }
-    return false
+    return durableTitle(meta) !== ''
 }
 
 function stampLock(
@@ -74,7 +63,10 @@ export function preserveSessionTitle(prior: unknown, incoming: unknown, options?
     const previous = record(prior)
     const nameOnce = options?.nameOnce ?? nameOnceEnabled
     const locked = options?.titleLocked ?? priorLockIsActive(previous, nameOnce)
-    const protectTitle = priorLockIsActive(previous, nameOnce) && !options?.allowTitleUpdate
+    // Older rows may predate the policy. Only an explicit unlock allows
+    // an agent to replace a durable title already present in the store.
+    const keepExisting = nameOnce && previous?.titleLocked !== false && metadataHasDurableTitle(previous)
+    const protectTitle = (priorLockIsActive(previous, nameOnce) || keepExisting) && !options?.allowTitleUpdate
     const next = record(incoming)
     if (!next && !locked && !protectTitle && !nameOnce) return incoming
     const result = { ...(next ?? previous ?? {}) }
@@ -102,26 +94,14 @@ export function preserveSessionTitle(prior: unknown, incoming: unknown, options?
                     : 'user'
         stampLock(result, source)
     } else if (nameOnce) {
-        // Explicit unlock (titleLocked:false) leaves the padlock open until the next
-        // intentional title write — not the next ordinary agent metadata heartbeat (#372).
-        if (options?.hubTitleTransfer) {
-            // Resume/dedup: keep lock state from titleOwner; never stamp a new shot.
-        } else if (options?.allowTitleUpdate) {
-            // Rename dialog always sends an explicit titleLocked boolean. Omitted
-            // titleLocked is the spawnPeer PATCH { name } path — provisional label,
-            // must not consume the agent's content-based naming shot (#372 live-verify).
-            if (options.titleLocked === true) {
-                stampLock(result, 'user')
-            }
-        } else if (previous) {
-            const prevName = metadataSessionName(previous)
-            const nextName = metadataSessionName(result)
-            if (nextName && nextName !== prevName) {
-                stampLock(result, 'name_once')
-            }
+        // Persist a deliberate unlock through heartbeats until the title changes.
+        // Agent payloads cannot create or remove this exception.
+        const unchanged = durableTitle(previous) === durableTitle(result)
+        if (options?.titleLocked === false || (previous?.titleLocked === false && unchanged)) {
+            result.titleLocked = false
+        } else if (metadataHasDurableTitle(result)) {
+            stampLock(result, 'name_once')
         }
-        // Create (previous == null) and spawn-style rename (allowTitleUpdate +
-        // titleLocked omitted): do not consume the agent shot.
     }
     return result
 }

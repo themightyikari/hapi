@@ -21,6 +21,7 @@ import { SharedCodexPermissions } from './permissions';
 import { SharedCodexAsyncQuestions } from './asyncQuestions';
 import { SharedCodexQueue } from './queue';
 import { SharedCodexProjection, inputText, userMessageDisplayText } from './projection';
+import { archiveGuide } from './archive';
 import { getCodexSystemPrompt } from '../utils/systemPrompt';
 import { record, string } from './gateway';
 import { initializeSharedClient, type SharedLaunchOptions } from './launch';
@@ -28,9 +29,22 @@ import { inheritedSandbox, settingsMatch } from './settings';
 import { planImplementationMessageId, planProposalForItem, planProposalForTurn } from './plan';
 
 type RuntimeSettings = NonNullable<Parameters<ApiSessionClient['keepAlive']>[2]>;
+export class DeepSeekHistoryError extends Error {}
+
+export function deepSeekHistory(thread: Record<string, unknown>): string[] {
+    const turns = (Array.isArray(thread.turns) ? thread.turns : []).map(record)
+    if (!turns.length || turns.some(t => !string(t.id) || t.status !== 'completed'
+        || !Array.isArray(t.items) || t.items.some(i => record(i).type === 'contextCompaction'))) {
+        throw new DeepSeekHistoryError('A full copy needs complete, uncompacted turns. This chat has missing, interrupted or compacted history. The original is unchanged.')
+    }
+    return turns.map(t => String(t.id))
+}
+
 export type RootHost = {
     directory: string; generation: string; endpoint: string; token?: string;
     attached?: boolean;
+    deepSeekFork?: boolean;
+    requestActivity?: <T>(work: () => Promise<T>) => Promise<T>;
     beforeSubscribe?(threadId: string): Promise<void>;
     validateHistory?(threadId: string, thread: unknown): Promise<void>;
     settingsFor(threadId: string): Record<string, unknown> | undefined;
@@ -88,7 +102,8 @@ export class SharedCodexRoot {
 
     constructor(readonly bootstrap: SessionBootstrapResult, private readonly host: RootHost) {
         this.session = bootstrap.session;
-        this.client = new CodexAppServerClient({ endpoint: host.endpoint, token: host.token, cwd: bootstrap.workingDirectory });
+        this.client = new CodexAppServerClient({ endpoint: host.endpoint, token: host.token, cwd: bootstrap.workingDirectory,
+            requestActivity: host.requestActivity });
         this.client.setNotificationHandler((method, params) => {
             if (this.host.attached && ['thread/reverted', 'thread/rolledBack'].includes(method)
                 && (record(params).threadId === this.threadId || this.children.has(String(record(params).threadId)))) {
@@ -273,8 +288,10 @@ export class SharedCodexRoot {
     }
     config(params: Record<string, unknown>): Record<string, unknown> {
         if (this.host.attached) throw new Error('An attached runtime cannot inject native configuration');
+        const instructions = params.developerInstructions ?? getCodexSystemPrompt();
         return { ...params, cwd: params.cwd ?? this.bootstrap.workingDirectory,
-            developerInstructions: params.developerInstructions ?? getCodexSystemPrompt(), config: {
+            developerInstructions: this.session.getMetadata()?.deepSeekArchive && params.threadId
+                ? String(instructions) + '\n' + archiveGuide(this.session.sessionId) : instructions, config: {
             ...record(params.config), 'mcp_servers.hapi': this.bridge.mcpServers.hapi,
             'shell_environment_policy.set.HAPI_SESSION_ID': this.session.sessionId
         } };
@@ -296,6 +313,8 @@ export class SharedCodexRoot {
             (threadId, item) => this.asyncQuestions.observeItem(threadId, item));
         this.session.updateMetadata(metadata => ({ ...metadata, codexSessionId: threadId, capabilities: {
             ...metadata.capabilities, concurrentClients: true, terminal: !this.host.attached,
+            ...((this.host.deepSeekFork ?? process.env.HAPI_DEEPSEEK_FORK === '1') && !this.host.attached
+                ? { deepSeekFork: response.modelProvider !== 'deepseek1214' } : {}),
             // In-place rewind needs a native + hub commit barrier. Do not
             // advertise a destructive operation we cannot make atomic yet.
             conversationHistory: { forkCurrent: !this.host.attached, forkAtMessage: !this.host.attached, forkLatestCompleted: false, rewindToMessage: false, forkPreview: true }
@@ -473,7 +492,7 @@ export class SharedCodexRoot {
         const configured = (process.env.HAPI_CODEX_LAZY_HISTORY_IDS ?? '').trim();
         return configured === '*' || configured.split(',').some(id => id.trim() === this.threadId);
     }
-    async readThread(threadId = this.threadId, fullHistory = false): Promise<Record<string, unknown>> {
+    async readThread(threadId = this.threadId, fullHistory = false, checkPage?: (items: unknown[], count: number) => void): Promise<Record<string, unknown>> {
         let thread = record(record(await this.client.request('thread/read', { threadId, includeTurns: false })).thread);
         if (thread.historyMode === 'paginated') {
             // 显式选择快速恢复时只回放最近一轮，原生上下文仍由 Codex 自己恢复。
@@ -489,6 +508,7 @@ export class SharedCodexRoot {
             do {
                 const page = record(await this.client.request('thread/turns/list', { threadId, cursor, sortDirection: 'asc', itemsView: 'full' }));
                 if (!Array.isArray(page.data)) throw new Error('Invalid Codex history');
+                if (page.data.length) checkPage?.(page.data, turns.length + page.data.length);
                 turns.push(...page.data); cursor = string(page.nextCursor);
             } while (cursor);
             thread.turns = turns;
@@ -742,10 +762,38 @@ export class SharedCodexRoot {
             const child = await this.newConversation(); return { sessionId: child.session.sessionId };
         });
         rpc.registerHandler(RPC_METHODS.ForkConversation, async raw => {
-            const { messageLocalId, latestCompleted, lastTurnId } = z.object({ messageLocalId: z.string().optional(), latestCompleted: z.boolean().optional(),
+            const { messageLocalId, latestCompleted, lastTurnId, targetProvider } = z.object({
+                targetProvider: z.literal('deepseek1214').optional(), messageLocalId: z.string().optional(), latestCompleted: z.boolean().optional(),
                 lastTurnId: z.string().optional() })
                 .refine(value => !(value.messageLocalId && value.latestCompleted))
                 .refine(value => !(value.messageLocalId && value.lastTurnId)).parse(raw);
+            if (targetProvider) {
+                if (!(this.host.deepSeekFork ?? process.env.HAPI_DEEPSEEK_FORK === '1') || this.host.attached || this.currentTurn
+                    || messageLocalId || latestCompleted || lastTurnId || this.settingsNative.modelProvider === targetProvider) {
+                    throw new Error('DeepSeek fork requires an idle, locally owned Codex source')
+                }
+                const source = await this.readThread(this.threadId, true, page => deepSeekHistory({ turns: page }))
+                const turns = deepSeekHistory(source)
+                const params = this.freshParams()
+                const model = 'DeepSeek-V4.1-Flash-1214'
+                const child = await this.host.create('thread/fork', { ...params, threadId: this.threadId,
+                    model, modelProvider: targetProvider, serviceTier: null,
+                    config: { ...record(params.config), model_provider: targetProvider, model, model_reasoning_effort: 'low' }
+                }, this)
+                try {
+                    const inherited = await child.readThread(child.threadId, true)
+                    const copied = (Array.isArray(inherited.turns) ? inherited.turns : []).map(record)
+                    if (child.threadId === this.threadId || inherited.modelProvider !== targetProvider
+                        || child.settingsNative.model !== model || copied.length !== turns.length
+                        || turns.some((turn, i) => turn !== copied[i].id)) {
+                        throw new Error('Could not verify DeepSeek provider, model and native turn history')
+                    }
+                    return { nativeSessionId: child.threadId, sessionId: child.session.sessionId }
+                } catch (error) {
+                    await this.host.end(child).catch(e => logger.debug('[DeepSeek] invalid child cleanup failed', e))
+                    throw error
+                }
+            }
             if (latestCompleted || lastTurnId) {
                 const thread = await this.readThread(this.threadId, true);
                 const turns = (Array.isArray(thread.turns) ? thread.turns : []).map(record);

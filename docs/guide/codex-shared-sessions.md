@@ -335,3 +335,31 @@ progress cannot widen the child. Shared children hydrate from the native fork;
 the Hub does not copy the source's changing message tail. Unsupported or
 unverified boundaries are rejected rather than falling back to a current fork.
 Manual **Fork at message** keeps its existing exclusive boundary semantics.
+
+## Automatic account switching in this fork
+
+For Codex engines launched and owned by HAPI, signing in to a different ChatGPT
+user in the same workspace can update existing HAPI chats automatically. The
+runtime checks its own `CODEX_HOME/auth.json` every five seconds, requires two
+stable observations, and uses Codex's guarded credential refresh. The same chat
+IDs, history, process, and queue remain in place. A session notice confirms a
+verified switch; refreshing the browser or transferring conversations is unnecessary.
+
+Refresh waits until every loaded native chat (including child agents) is idle
+and its native queue is empty. HAPI dispatch waits for an in-progress refresh;
+existing work is never interrupted or restarted. Automatic refresh also waits
+for terminal clients connected through HAPI's gateway to disconnect. It does not
+coordinate clients connected directly to the private native engine socket.
+
+This applies to complete, file-backed managed ChatGPT logins, not API keys,
+keyring-only credentials, externally supplied tokens, or externally owned desktop
+bridge engines. It never imports credentials, signs out, writes `auth.json`, or
+bypasses Codex's workspace guard. If a refresh fails or the reported account does
+not match the saved login, HAPI shows a notice and retries at most once a minute.
+A switch to a different workspace may still require a manual reconnect. Do not
+assume a switch succeeded until the confirmation appears.
+
+Set `HAPI_CODEX_AUTO_ACCOUNT_SYNC=0` before starting an owned HAPI Codex runtime to
+disable automatic switching. Changing this environment variable does not alter
+already running processes. This fork change must be deployed to the CLI on the
+agent's computer; updating only the hub or browser does not enable it.

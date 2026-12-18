@@ -2920,7 +2920,10 @@ export class SyncEngine {
         namespace: string,
         messageLocalId?: string,
         latestCompleted = false,
-        boundary?: ForkBoundary
+        boundary?: ForkBoundary,
+        targetProvider?: 'deepseek1214',
+        reopenForDeepSeek = false,
+        searchableHistory = false
     ): Promise<{ type: 'success'; sessionId: string } | { type: 'error'; message: string; code?: ForkBoundaryErrorCode }> {
         const candidate = this.sessionCache.getSessionByNamespace(sessionId, namespace)
         if (candidate?.metadata?.codexResumePending) {
@@ -2934,7 +2937,7 @@ export class SyncEngine {
         }
         this.historyActionsInFlight.add(sessionId)
         try {
-            return await this.forkConversationUnlocked(sessionId, namespace, messageLocalId, latestCompleted, boundary)
+            return await this.forkConversationUnlocked(sessionId, namespace, messageLocalId, latestCompleted, boundary, targetProvider, reopenForDeepSeek, searchableHistory)
         } finally {
             this.historyActionsInFlight.delete(sessionId)
         }
@@ -3228,12 +3231,43 @@ export class SyncEngine {
         return { type: 'success', preview }
     }
 
+    private async forkLegacyDeepSeek(source: Session, namespace: string, archive = false) {
+        const meta = source.metadata!
+        const id = randomUUID()
+        const model = 'DeepSeek-V4.1-Flash-1214'
+        this.sessionCache.getOrCreateSession(`machine-spawn:${id}`, {
+            flavor: 'codex', path: meta.path, host: meta.host, machineId: meta.machineId,
+            forkedFrom: source.id, startedBy: 'runner', startedFromRunner: true,
+            deepSeekSourceThreadId: meta.codexSessionId,
+            ...(archive ? { deepSeekArchive: true } : {}),
+            summary: { text: `DeepSeek${archive ? ' archive' : ''} · ${meta.name || meta.summary?.text || 'Codex copy'}`, updatedAt: Date.now() }
+        }, null, namespace, model, undefined, 'low', id)
+        const spawn = await this.rpcGateway.spawnSession(meta.machineId!, meta.path, 'codex', model,
+            'low', false, 'simple', undefined, undefined, undefined, 'read-only', undefined,
+            undefined, undefined, undefined, 'remote', undefined, id)
+        if (spawn.type === 'error') {
+            const failure = this.sessionCache.getSessionByNamespace(id, namespace)?.metadata?.deepSeekProgress
+            if (spawn.childStarted === false) await this.sessionCache.deleteSession(id)
+            throw new Error(failure?.phase === 'failed' && failure.error ? failure.error : spawn.message)
+        }
+        const child = this.sessionCache.refreshSession(id)
+        if (spawn.sessionId !== id || child?.namespace !== namespace || child.metadata?.forkedFrom !== source.id
+            || !child.metadata.codexSessionId || child.metadata.codexSessionId === meta.codexSessionId
+            || child.model !== model || child.metadata.capabilities?.deepSeekFork !== false) {
+            throw new Error('Could not verify the DeepSeek copy. Check the chat list before retrying.')
+        }
+        return { type: 'success' as const, sessionId: id }
+    }
+
     private async forkConversationUnlocked(
         sessionId: string,
         namespace: string,
         messageLocalId?: string,
         latestCompleted = false,
-        boundary?: ForkBoundary
+        boundary?: ForkBoundary,
+        targetProvider?: 'deepseek1214',
+        reopenForDeepSeek = false,
+        searchableHistory = false
     ): Promise<{ type: 'success'; sessionId: string } | { type: 'error'; message: string; code?: ForkBoundaryErrorCode }> {
         const access = this.resolveSessionAccess(sessionId, namespace)
         if (!access.ok) {
@@ -3250,6 +3284,47 @@ export class SyncEngine {
         if (latestCompleted && (messageLocalId || !source.active || this.resolveFlavor(source) !== 'codex'
             || source.metadata?.capabilities?.conversationHistory?.forkLatestCompleted !== true)) {
             return { type: 'error', message: 'No verified completed turn is available for this session' }
+        }
+        if (targetProvider) {
+            const meta = source.metadata
+            if (meta?.flavor !== 'codex' || meta.codexRuntime || meta.codexArchivedFork
+                || meta.capabilities?.deepSeekFork === false || source.model === 'DeepSeek-V4.1-Flash-1214'
+                || messageLocalId || latestCompleted || boundary || this.isPtySession(sessionId, namespace)
+                || (!meta.capabilities?.deepSeekFork && !meta.codexSessionId)) {
+                return { type: 'error', message: 'This session cannot fork to DeepSeek.' }
+            }
+            try {
+                this.assertConversationHistoryIdle(source, false, false)
+                if (source.derivedToolWork || Object.keys(source.agentState?.requests ?? {}).length
+                    || source.backgroundTaskCount) throw new Error('Wait for tools and approvals to finish before forking.')
+                if (searchableHistory) {
+                    const machine = meta.machineId && this.getMachineByNamespace(meta.machineId, namespace)
+                    if (!machine || !machine.active || !machine.metadata?.capabilities?.includes(MACHINE_CAPABILITIES.DeepSeekArchive)
+                        || !meta.codexSessionId || !meta.path) throw new Error('Archive support is unavailable on the source machine.')
+                    return await this.forkLegacyDeepSeek(source, namespace, true)
+                }
+                if (!source.active || !meta.capabilities?.deepSeekFork) {
+                    const machine = meta.machineId && this.getMachineByNamespace(meta.machineId, namespace)
+                    if (!machine || !machine.active || !machine.metadata?.capabilities?.includes(MACHINE_CAPABILITIES.DeepSeekFork)
+                        || !meta.codexSessionId || !meta.path) throw new Error('The DeepSeek runner must be online on the original Mac.')
+                    if (source.active) {
+                        if (!meta.capabilities?.conversationHistory?.forkCurrent) throw new Error('This worker cannot share its history.')
+                        return await this.forkLegacyDeepSeek(source, namespace)
+                    }
+                    if (!reopenForDeepSeek) throw new Error('The original went offline. Open the menu again to confirm reopening.')
+                    const result = await this.reopenSessionUnlocked(sessionId, namespace)
+                    if (result.type !== 'success') return { type: 'error', message: result.message }
+                    const fresh = this.sessionCache.refreshSession(sessionId)
+                    if (result.sessionId !== sessionId || fresh?.namespace !== namespace || !fresh.active
+                        || fresh.metadata?.machineId !== meta.machineId || fresh.metadata?.codexSessionId !== meta.codexSessionId
+                        || !fresh.metadata?.capabilities?.deepSeekFork || fresh.metadata.codexRuntime) {
+                        throw new Error('HAPI could not verify the reopened Codex thread. No fork was requested.')
+                    }
+                    source = fresh
+                }
+            } catch (error) {
+                return { type: 'error', message: error instanceof Error ? error.message : String(error) }
+            }
         }
         if (!source.active) return this.forkArchivedCodexSession(source, namespace, messageLocalId)
         try {
@@ -3282,7 +3357,7 @@ export class SyncEngine {
         try {
             rpcResult = await this.rpcGateway.forkConversation(
                 sessionId,
-                latestCompleted
+                targetProvider ? { targetProvider } : latestCompleted
                     ? { latestCompleted: true, ...(boundary?.nativeTurnId ? { lastTurnId: boundary.nativeTurnId } : {}) }
                     : messageLocalId
                         ? { messageLocalId }
@@ -3310,6 +3385,7 @@ export class SyncEngine {
         ) {
             return { type: 'error', message: 'Native fork did not return a session id' }
         }
+        if (targetProvider && !rpcResult.sessionId) return { type: 'error', message: 'Missing DeepSeek child binding' }
         if (latestCompleted && (!rpcResult.sessionId || !rpcResult.completedTurnId)) {
             return { type: 'error', message: 'Runner did not verify the completed-turn fork boundary' }
         }

@@ -4,6 +4,13 @@ import { MetadataSchema } from './schemas'
 import { toSessionSummaryMetadata } from './sessionSummary'
 
 describe('latest completed fork wire contract', () => {
+    it('accepts only the named DeepSeek provider on a complete fork', () => {
+        const full = { targetProvider: 'deepseek1214' }
+        expect(ForkConversationRequestSchema.parse(full)).toEqual(full)
+        for (const invalid of [{ targetProvider: 'external' }, { ...full, latestCompleted: true }, { ...full, messageLocalId: 'cut' }]) {
+            expect(ForkConversationRequestSchema.safeParse(invalid).success).toBe(false)
+        }
+    })
     it('rejects mixed boundary modes while preserving existing requests', () => {
         expect(ForkConversationRequestSchema.parse({ latestCompleted: true })).toEqual({ latestCompleted: true })
         expect(ForkConversationRequestSchema.safeParse({ latestCompleted: true, messageLocalId: 'user' }).success).toBe(false)

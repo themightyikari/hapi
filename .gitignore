@@ -79,3 +79,16 @@ android/captures/
 # drop in their own) — never commit a real one. The committed placeholder is
 # android/app/google-services.json.example.
 android/app/google-services.json
+
+# DeepSeek adapter runtime data and private provider settings
+__pycache__/
+*.py[cod]
+/tools/deepseek-lab/provider.json
+/tools/deepseek-lab/archive_threads.json
+/tools/deepseek-lab/*.toml
+/tools/deepseek-lab/*.log
+/tools/deepseek-lab/replies/
+/tools/deepseek-lab/progress/
+/tools/deepseek-lab/.venv/
+/deepseek-archives/
+/.hapi/

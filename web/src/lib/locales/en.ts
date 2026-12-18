@@ -1175,7 +1175,7 @@ export default {
   'settings.general.sessionSummaryInChat.desc': 'Only affects display in chat and copied content; it does not affect summary generation, notifications, or background work records. When on, a status row is shown; when off, it is hidden. Stored messages remain unchanged.',
   'settings.general.agentTitlePolicy.title': 'Agent session titles',
   'settings.general.agentTitlePolicy.description': 'Choose whether agents may rename a session after the first title is set.',
-  'settings.general.agentTitlePolicy.desc': 'Allow renames keeps today\'s sparing change_title behavior plus the per-session padlock. Name once gives agents one content-based naming shot via change_title, then locks further agent renames (unlock the padlock to allow one more). Spawn labels, board summaries, and manual renames do not consume that shot. Applies to new/resumed sessions for prompt steer; the hub enforces on every agent title write.',
+  'settings.general.agentTitlePolicy.desc': 'Name once keeps imported titles, manual edits and the first name given to a new chat. You can always rename a chat yourself. Open its padlock to allow one new agent title. Allow renames lets agents change titles unless you lock them.',
   'settings.general.agentTitlePolicy.allow_rename': 'Allow naming and renaming',
   'settings.general.agentTitlePolicy.name_once': 'Name once (no agent renames after)',
   'settings.language.title': 'Language',

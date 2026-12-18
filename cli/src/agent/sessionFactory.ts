@@ -1,5 +1,6 @@
 import os from 'node:os'
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { z } from 'zod'
 
@@ -14,7 +15,7 @@ import { runtimePath } from '@/projectPath'
 import { getInvokedCwd } from '@/utils/invokedCwd'
 import { getProcessStartMarker } from '@/utils/process'
 import { readWorktreeEnv } from '@/utils/worktreeEnv'
-import { CURRENT_MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
+import { CURRENT_MACHINE_CAPABILITIES, MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
 import { exportHapiSessionEnv } from '@/agent/hapiSessionEnv'
 import packageJson from '../../package.json'
 
@@ -100,7 +101,12 @@ export function buildMachineMetadata(options?: {
     }
     return {
         ...base,
-        capabilities: [...CURRENT_MACHINE_CAPABILITIES],
+        capabilities: [...CURRENT_MACHINE_CAPABILITIES,
+            ...(process.env.HAPI_DEEPSEEK_FORK !== '0' && existsSync(resolve(configuration.happyHomeDir, 'deepseek1214/provider.json'))
+                ? [MACHINE_CAPABILITIES.DeepSeekFork,
+                    ...(existsSync(resolve(configuration.happyHomeDir, 'deepseek1214/archive.py'))
+                        && existsSync(resolve(configuration.happyHomeDir, 'deepseek1214/archive-python'))
+                        ? [MACHINE_CAPABILITIES.DeepSeekArchive] : [])] : [])],
         ...(typeof startedCliMtimeMs === 'number' ? { startedCliMtimeMs } : {}),
         ...(typeof installedCliMtimeMs === 'number' ? { installedCliMtimeMs } : {}),
         // Always boolean so hub merge can clear a prior true on unsupervised restart.

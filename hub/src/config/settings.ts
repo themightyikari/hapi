@@ -45,8 +45,8 @@ export interface Settings {
     sessionSummaryContract?: boolean
     /**
      * Agent session-title policy (tiann/hapi#271).
-     * `allow_rename` (default): sparing renames + per-session padlock.
-     * `name_once`: first durable title sticks; hub auto-locks against further
+     * `allow_rename`: sparing renames + per-session padlock.
+     * `name_once` (default): first durable title sticks; hub auto-locks against further
      * agent renames (unlock padlock to allow one more).
      */
     agentTitlePolicy?: 'allow_rename' | 'name_once'

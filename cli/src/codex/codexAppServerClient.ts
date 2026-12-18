@@ -90,6 +90,8 @@ type CodexAppServerClientOptions = {
     /** An independently owned shared server. Disconnect only detaches this client. */
     endpoint?: string;
     token?: string;
+    /** Owned runtime maintenance barrier; does not apply to externally attached engines. */
+    requestActivity?: <T>(work: () => Promise<T>) => Promise<T>;
 };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -346,7 +348,8 @@ export class CodexAppServerClient extends JsonLineParser {
     }
 
     async request<T = unknown>(method: string, params?: unknown): Promise<T> {
-        return await this.sendRequest(method, params, { timeoutMs: 20_000 }) as T;
+        const send = async () => await this.sendRequest(method, params, { timeoutMs: 20_000 }) as T;
+        return this.options.requestActivity ? this.options.requestActivity(send) : send();
     }
 
     async initialize(params: InitializeParams): Promise<InitializeResponse> {

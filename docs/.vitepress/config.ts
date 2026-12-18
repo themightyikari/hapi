@@ -17,7 +17,8 @@ export default defineConfig({
 
     nav: [
       { text: 'Quick Start', link: '/guide/quick-start' },
-      { text: 'Web App', link: 'https://app.hapi.run', target: '_blank' }
+      { text: 'DeepSeek Setup', link: '/guide/deepseek-codex-lab' },
+      { text: 'Upstream Web App', link: 'https://app.hapi.run', target: '_blank' }
     ],
 
     sidebar: [
@@ -51,7 +52,9 @@ export default defineConfig({
         text: 'Agents',
         items: [
           { text: 'Agents', link: '/guide/agents' },
-          { text: 'Codex Shared Sessions', link: '/guide/codex-shared-sessions' }
+          { text: 'Codex Shared Sessions', link: '/guide/codex-shared-sessions' },
+          { text: 'Codex with DeepSeek', link: '/guide/deepseek-codex-lab' },
+          { text: 'Archives & Reply Limits', link: '/guide/deepseek-archive' }
         ]
       },
       {
@@ -86,7 +89,7 @@ export default defineConfig({
     ],
 
     socialLinks: [
-      { icon: 'github', link: 'https://github.com/tiann/hapi' }
+      { icon: 'github', link: 'https://github.com/themightyikari/hapi' }
     ],
 
     footer: {

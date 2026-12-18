@@ -42,19 +42,19 @@ describe('name_once agent title policy', () => {
         })
     })
 
-    it('does not consume the agent naming shot on spawn --name create', () => {
+    it('locks a name supplied at create time', () => {
         setNameOnceTitlePolicyEnabled(true)
         const next = preserveSessionTitle(null, {
             path: '/p', host: 'h', name: 'Peer #271: name once'
         })
         expect(next).toMatchObject({ name: 'Peer #271: name once' })
-        expect(next).not.toHaveProperty('titleLocked', true)
+        expect(next).toMatchObject({ titleLocked: true, titleLockSource: 'name_once' })
     })
 
     it('does not re-lock an unlocked durable title on ordinary agent metadata updates', () => {
         setNameOnceTitlePolicyEnabled(true)
         const unlocked = {
-            path: '/p', host: 'h', name: 'Original', active: true
+            path: '/p', host: 'h', name: 'Original', active: true, titleLocked: false
         }
         const heartbeat = preserveSessionTitle(
             unlocked,
@@ -64,14 +64,16 @@ describe('name_once agent title policy', () => {
         expect(heartbeat).not.toHaveProperty('titleLocked', true)
     })
 
-    it('does not treat summary.text alone as consuming the agent naming shot', () => {
+    it('protects an imported summary even before metadata.name exists', () => {
         setNameOnceTitlePolicyEnabled(true)
         const withSummary = preserveSessionTitle(
             { path: '/p', host: 'h' },
             { path: '/p', host: 'h', summary: { text: 'Hub auto title' } }
         )
         expect(withSummary).toMatchObject({ summary: { text: 'Hub auto title' } })
-        expect(withSummary).not.toHaveProperty('titleLocked', true)
+        expect(withSummary).toMatchObject({ titleLocked: true })
+        expect(preserveSessionTitle(withSummary, { name: 'Agent rewrite', thinking: true }))
+            .toEqual({ summary: { text: 'Hub auto title' }, titleLocked: true, titleLockSource: 'name_once', thinking: true })
     })
 
     it('blocks further agent renames once locked, but unlock allows one more then re-locks', () => {
@@ -88,7 +90,7 @@ describe('name_once agent title policy', () => {
             { allowTitleUpdate: true, titleLocked: false }
         )
         expect(unlocked).toMatchObject({ name: 'Original' })
-        expect(unlocked).not.toHaveProperty('titleLocked', true)
+        expect(unlocked).toMatchObject({ titleLocked: false })
 
         const renamed = preserveSessionTitle(
             unlocked,
@@ -97,9 +99,7 @@ describe('name_once agent title policy', () => {
         expect(renamed).toMatchObject({ name: 'Better title', titleLocked: true })
     })
 
-    it('does not consume the agent shot on spawn-style rename (titleLocked omitted)', () => {
-        // spawnPeer PATCHes { name } via renameSession with no titleLocked field.
-        // That must stay unlocked so the agent still gets one content-based naming (#372).
+    it('preserves spawn-style labels supplied by PATCH', () => {
         setNameOnceTitlePolicyEnabled(true)
         const spawned = preserveSessionTitle(
             { path: '/p', host: 'h' },
@@ -107,14 +107,14 @@ describe('name_once agent title policy', () => {
             { allowTitleUpdate: true }
         )
         expect(spawned).toMatchObject({ name: '372 live-verify spawn label' })
-        expect(spawned).not.toHaveProperty('titleLocked', true)
+        expect(spawned).toMatchObject({ titleLocked: true })
 
         const named = preserveSessionTitle(
             spawned,
             { path: '/p', host: 'h', name: '372 content-based name once' }
         )
         expect(named).toMatchObject({
-            name: '372 content-based name once',
+            name: '372 live-verify spawn label',
             titleLocked: true,
             titleLockSource: 'name_once'
         })
@@ -134,16 +134,16 @@ describe('name_once agent title policy', () => {
         })
     })
 
-    it('preserves the current lock when titleLocked is omitted on allowTitleUpdate', () => {
-        // Omit = preserve (not lock). Covers spawnPeer, board briefing rename
-        // (web/src/router.tsx), and any future client that PATCHes {name} alone.
+    it('keeps manual edits even when the client omits the padlock', () => {
         setNameOnceTitlePolicyEnabled(true)
-        const stayUnlocked = preserveSessionTitle(
+        const renamed = preserveSessionTitle(
             { path: '/p', host: 'h', name: 'spawn' },
             { path: '/p', host: 'h', name: 'Briefing title' },
             { allowTitleUpdate: true }
         )
-        expect(stayUnlocked).not.toHaveProperty('titleLocked', true)
+        expect(renamed).toMatchObject({ name: 'Briefing title', titleLocked: true })
+        expect(preserveSessionTitle(renamed, { name: 'Agent', titleLocked: false }))
+            .toMatchObject({ name: 'Briefing title', titleLocked: true })
 
         const stayLocked = preserveSessionTitle(
             { path: '/p', host: 'h', name: 'Pinned', titleLocked: true, titleLockSource: 'user' },
@@ -181,6 +181,23 @@ describe('name_once agent title policy', () => {
         )
         expect(next).toMatchObject({ name: 'Agent rename after policy off' })
         expect(next).not.toHaveProperty('titleLocked', true)
+    })
+
+    it('protects existing names on the first agent write after upgrade', () => {
+        setNameOnceTitlePolicyEnabled(true)
+        const saved = preserveSessionTitle({ name: 'Original' }, { name: 'Agent', titleLocked: false, path: '/new' })
+        expect(saved).toMatchObject({ name: 'Original', path: '/new', titleLocked: true })
+        const renamed = preserveSessionTitle(saved, { name: 'Manual' }, { allowTitleUpdate: true })
+        expect(preserveSessionTitle(renamed, { name: 'Replay' }))
+            .toMatchObject({ name: 'Manual', titleLocked: true })
+    })
+
+    it('lets provisional titles become real titles before locking', () => {
+        setNameOnceTitlePolicyEnabled(true)
+        const draft = preserveSessionTitle(null, { promptTitle: 'First prompt' })
+        expect(draft).not.toHaveProperty('titleLocked')
+        expect(preserveSessionTitle(draft, { name: 'First title' }))
+            .toMatchObject({ name: 'First title', titleLocked: true })
     })
 
     it('still enforces explicit user locks under allow_rename', () => {
@@ -222,15 +239,13 @@ describe('name_once agent title policy', () => {
         })
     })
 
-    it('does not consume the naming shot on hub title carry-forward', () => {
+    it('locks carried titles during resume', () => {
         setNameOnceTitlePolicyEnabled(true)
         const next = preserveSessionTitle(
             { path: '/p', host: 'h' },
-            { path: '/p', host: 'h', name: 'Carried from prior row' },
-            { hubTitleTransfer: true }
+            { path: '/p', host: 'h', name: 'Carried from prior row' }
         )
-        expect(next).toMatchObject({ name: 'Carried from prior row' })
-        expect(next).not.toHaveProperty('titleLocked', true)
+        expect(next).toMatchObject({ name: 'Carried from prior row', titleLocked: true })
     })
 
     it('hub title carry-forward still protects a locked source title', () => {
@@ -243,8 +258,7 @@ describe('name_once agent title policy', () => {
                 titleLocked: true,
                 titleLockSource: 'user'
             },
-            { path: '/p', host: 'h', name: 'Replacement already named' },
-            { hubTitleTransfer: true }
+            { path: '/p', host: 'h', name: 'Replacement already named' }
         )
         expect(next).toMatchObject({
             name: 'Source pinned',

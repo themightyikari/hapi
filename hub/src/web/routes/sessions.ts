@@ -46,9 +46,10 @@ import {
     UploadFileRequestSchema
 } from '@hapi/protocol'
 import { RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol/rpcMethods'
-import type { SlashCommand } from '@hapi/protocol/apiTypes'
+import type { DeepSeekForkProgress, SlashCommand } from '@hapi/protocol/apiTypes'
 import { Hono, type Context } from 'hono'
 import { getConfiguration } from '../../configuration'
+import { registerDeepSeekReplies } from './deepSeekReplies'
 import { bodyLimit } from 'hono/body-limit'
 import type { SyncEngine, Session } from '../../sync/syncEngine'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
@@ -220,6 +221,7 @@ export function createSessionsRoutes(
     options: SessionsRouteOptions = {}
 ): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
+    registerDeepSeekReplies(app, getSyncEngine, () => getConfiguration().dataDir)
     const isGithubPrAwarenessEnabled = options.isGithubPrAwarenessEnabled ?? defaultGithubPrAwarenessEnabled
 
     app.get('/sessions', (c) => {
@@ -1022,6 +1024,28 @@ export function createSessionsRoutes(
         return c.json({ sessionId: result.sessionId, ...(result.warning ? { warning: result.warning } : {}) })
     })
 
+    // A slow Mac permission dialog can outlive an HTTP request. Polling never dispatches work.
+    const forks = new Map<string, { started: number; finished?: number; result?: DeepSeekForkProgress }>()
+    const forkKey = (namespace: string, source: string, id: string) => JSON.stringify([namespace, source, id])
+    app.get('/sessions/:id/fork-progress/:progressId', (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+        const access = requireSessionFromParam(c, engine)
+        if (access instanceof Response) return access
+        const namespace = c.get('namespace')
+        const job = forks.get(forkKey(namespace, access.sessionId, c.req.param('progressId')))
+        c.header('Cache-Control', 'no-store')
+        if (!job) return c.json({ error: 'Fork status unavailable. Check your chat list before retrying.' }, 404)
+        if (job.result) return c.json(job.result)
+        const child = engine.getSessionsByNamespace(namespace).find(s => s.createdAt >= job.started
+            && s.metadata?.forkedFrom === access.sessionId && s.metadata.flavor === 'codex')
+        if (child?.metadata?.deepSeekProgress) return c.json(child.metadata.deepSeekProgress)
+        if (child?.metadata?.codexSessionId) return c.json({ phase: 'syncing' })
+        if (child?.metadata?.hostPid) return c.json({ phase: 'reading' })
+        if (!access.session.active) return c.json({ phase: 'opening' })
+        return c.json({ phase: access.session.metadata?.capabilities?.deepSeekFork ? 'reading' : 'waiting' })
+    })
+
     app.post('/sessions/:id/fork', async (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
         if (engine instanceof Response) {
@@ -1047,12 +1071,35 @@ export function createSessionsRoutes(
             return c.json({ error: 'Invalid body' }, 400)
         }
 
+        const { progressId } = parsed.data
+        const namespace = c.get('namespace')
+        if (progressId && parsed.data.targetProvider) {
+            const key = forkKey(namespace, sessionResult.sessionId, progressId)
+            const now = Date.now()
+            for (const [id, job] of forks) {
+                if (job.finished && now - job.finished > 30 * 60_000) forks.delete(id)
+            }
+            if (!forks.has(key)) {
+                const job: { started: number; finished?: number; result?: DeepSeekForkProgress } = { started: now }
+                forks.set(key, job)
+                void engine.forkConversation(sessionResult.sessionId, namespace, undefined, false, undefined,
+                    parsed.data.targetProvider, parsed.data.reopenForDeepSeek, parsed.data.searchableHistory).then(result => {
+                    job.result = result.type === 'success' ? { phase: 'complete', sessionId: result.sessionId }
+                        : { phase: 'failed', error: result.message }
+                }).catch(() => {
+                    job.result = { phase: 'failed', error: 'Unable to confirm the fork. Check your chat list before retrying.' }
+                }).finally(() => { job.finished = Date.now() })
+            }
+            return c.json({ progressId }, 202)
+        }
         const result = await engine.forkConversation(
             sessionResult.sessionId,
             c.get('namespace'),
             parsed.data.messageLocalId,
             parsed.data.latestCompleted,
-            parsed.data.boundary
+            parsed.data.boundary,
+            parsed.data.targetProvider,
+            parsed.data.reopenForDeepSeek
         )
         if (result.type === 'error') {
             return c.json({ error: result.message, ...(result.code ? { code: result.code } : {}) }, 409)

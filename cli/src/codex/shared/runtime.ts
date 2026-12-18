@@ -1,7 +1,8 @@
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:net';
-import { mkdir, mkdtemp, chmod, rm, realpath } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readFile, mkdir, mkdtemp, chmod, rm, realpath } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { ApiClient } from '@/api/api';
 import { tmpdir } from 'node:os';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { configuration } from '@/configuration';
@@ -13,7 +14,9 @@ import { CodexAppServerClient, isIndeterminateError } from '../codexAppServerCli
 import { codexHome, saveRuntime, runtimeDirectory, runtimeAuthHash, findColdBinding, withThreadOwnership, type CodexRuntimeRecord } from './registry';
 import { startCodexGateway, record, string, type Envelope } from './gateway';
 import { resolveSharedCodex, sharedLaunchConfig, initializeSharedClient, checkSharedCapabilities, takeReservedSessionId, type SharedLaunchOptions } from './launch';
-import { SharedCodexRoot } from './root';
+import { SharedCodexRoot, deepSeekHistory, DeepSeekHistoryError } from './root';
+import { buildArchive, type ArchiveSource } from './archive';
+import { CodexAccountSync } from './accountSync';
 import { buildForkSessionSummary } from '@hapi/protocol';
 
 export type RuntimeReady = { sessionId: string; runtime: CodexRuntimeRecord };
@@ -39,6 +42,21 @@ async function freePort(): Promise<number> {
     await new Promise<void>(resolve => server.close(() => resolve())); return address.port;
 }
 
+// Only the private Codex app-server receives this local credential. Leave desktop defaults alone.
+async function deepSeekProvider(env: NodeJS.ProcessEnv): Promise<string[]> {
+    if (process.env.HAPI_DEEPSEEK_FORK === '0') return [];
+    try {
+        const { port, secret } = JSON.parse(await readFile(join(configuration.happyHomeDir, 'deepseek1214', 'provider.json'), 'utf8'));
+        if (!Number.isInteger(port) || port < 1024 || port > 65535 || typeof secret !== 'string' || !/^[a-f0-9]{64}$/.test(secret))
+            throw new Error('Invalid local provider');
+        env.HAPI_SPARK_API_KEY = secret;
+        return ['-c', `model_providers.deepseek1214={name="Spark DeepSeek",base_url="http://127.0.0.1:${port}/v1",wire_api="responses",env_key="HAPI_SPARK_API_KEY",requires_openai_auth=false,supports_websockets=false,request_max_retries=0,stream_max_retries=0}`];
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') logger.debug('[DeepSeek] invalid provider configuration');
+        return [];
+    }
+}
+
 /** One ordinary CLI execution owns one private engine, with concurrent frontends. */
 export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (ready: RuntimeReady) => void, abortSignal?: AbortSignal): Promise<void> {
     abortSignal?.throwIfAborted();
@@ -56,6 +74,8 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
     const env: NodeJS.ProcessEnv = { ...process.env, CODEX_HOME: home };
     // Every thread injects its own identity. A launch from another agent must not inherit that root's identity.
     delete env.HAPI_SESSION_ID;
+    const providerArgs = await deepSeekProvider(env);
+    const deepSeekFork = providerArgs.length > 0 || process.env.HAPI_DEEPSEEK_FORK === '1';
     let server: ChildProcess | undefined;
     let gateway: Awaited<ReturnType<typeof startCodexGateway>> | undefined;
     let stopping = false;
@@ -66,7 +86,7 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
     const assertRunning = () => { if (stopping) throw new Error('Codex execution is stopping'); };
     const operation = async <T>(work: () => Promise<T>): Promise<T> => {
         assertRunning();
-        const pending = work(); operations.add(pending);
+        const pending = accountSync ? accountSync.activity(async () => { assertRunning(); return work(); }) : work(); operations.add(pending);
         try { return await pending; } finally { operations.delete(pending); }
     };
     let finish!: () => void;
@@ -81,6 +101,16 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
     let writes = Promise.resolve();
     const persist = () => { writes = writes.catch(() => {}).then(() => saveRuntime(runtime)); return writes; };
     const control = new CodexAppServerClient({ endpoint: upstream, token: upstreamToken, cwd: launch.cwd });
+    const accountSync = process.env.HAPI_CODEX_AUTO_ACCOUNT_SYNC === '0' ? undefined : new CodexAccountSync({
+        home, client: control,
+        canRefresh: () => !stopping && !reconnectingControl && !operations.size && !gateway?.hasConnections(),
+        notify: notice => {
+            const message = notice === 'updated' ? 'Codex is now using the saved sign-in on this computer. Your chat history is unchanged.'
+                : notice === 'deferred' ? 'Codex sign-in sync is waiting for idle chats and queues, and for terminal clients to disconnect.'
+                    : 'Codex could not confirm the saved sign-in. It will retry while idle; no chat was restarted. A different workspace may require a manual reconnect.';
+            for (const root of roots.values()) root.session.sendSessionEvent({ type: 'message', message });
+        }
+    });
     control.setServerRequestHandler(() => {});
     // An independent observer preserves settings when a root's side-client
     // reconnects: native resume responses omit collaboration mode.
@@ -118,6 +148,7 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
     const shutdown = (error?: unknown): Promise<void> => {
         if (shutdownPromise) return shutdownPromise;
         stopping = true; failure = error;
+        accountSync?.stop();
         if (error) logger.debug('[Codex shared] runtime stopped', error);
         control.setTransportAbandonedHandler(null);
         for (const root of prepared) root.stopAccepting();
@@ -199,7 +230,8 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
                 reservedSessionId,
                 agentState: { controlledByUser: false },
             });
-        const root = new SharedCodexRoot(bootstrap, { directory: join(runtimeDirectory(), 'queues'), generation: id, endpoint: upstream, token: upstreamToken,
+        const root = new SharedCodexRoot(bootstrap, { deepSeekFork, directory: join(runtimeDirectory(), 'queues'), generation: id, endpoint: upstream, token: upstreamToken,
+            requestActivity: accountSync ? work => accountSync.activity(work) : undefined,
             settingsFor: threadId => nativeSettings.get(threadId), create, end });
         prepared.add(root);
         try { assertRunning(); await root.prepare(); assertRunning(); return root; }
@@ -246,16 +278,73 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
         // generation. The marker therefore comes from the local bootstrap.
         await notifyRunnerSessionStarted(root.session.sessionId, { ...(root.session.getMetadata() ?? root.bootstrap.metadata), hostStartMarker: root.bootstrap.metadata.hostStartMarker });
     };
+    // A preallocated DeepSeek child may read a legacy worker's persisted history.
+    // This worker never subscribes to, resumes, or claims the original thread.
+    let legacySource: string | undefined;
+    let archiveSource: ArchiveSource | undefined;
     const create = (method: 'thread/start' | 'thread/fork', params: Record<string, unknown>, parent?: SharedCodexRoot, initialOptions?: SharedLaunchOptions): Promise<SharedCodexRoot> => operation(async () => {
         const root = await prepare(string(params.cwd) ?? launch.cwd, undefined, parent);
         let nativeSucceeded = false;
+        const snapshot = method === 'thread/start' && !parent && params.modelProvider === 'deepseek1214' ? archiveSource : undefined;
+        const sourceId = method === 'thread/fork' && !parent ? legacySource : undefined;
+        let lastReport = 0;
+        const report = (phase: 'reading' | 'copying' | 'verifying' | 'syncing' | 'failed', turns?: number, total?: number, error?: string) => {
+            if (params.modelProvider !== 'deepseek1214' || method !== 'thread/fork') return;
+            if (turns && turns !== total && Date.now() - lastReport < 750) return;
+            lastReport = Date.now();
+            root.session.updateMetadata(m => ({ ...m, deepSeekProgress: { phase, turns, total, error } }));
+        };
         try {
+            const archive = snapshot ? await buildArchive(snapshot, root.session.sessionId, progress => {
+                root.session.updateMetadata(m => ({ ...m, deepSeekProgress: progress }));
+            }) : undefined;
+            let original: string[] | undefined;
+            if (sourceId) {
+                report('reading');
+                const source = await root.readThread(sourceId, true, (page, count) => {
+                    deepSeekHistory({ turns: page });
+                    report('reading', count);
+                });
+                if (source.id !== sourceId || source.parentThreadId || source.modelProvider === 'deepseek1214'
+                    || resolve(string(source.cwd) ?? '') !== resolve(launch.cwd)) throw new Error('Codex source changed');
+                original = deepSeekHistory(source);
+            }
+            report('copying', undefined, original?.length);
             runtime.pendingCreations = [...runtime.pendingCreations ?? [], root.session.sessionId]; await persist();
             const response = record(await root.client.request(method, root.config({ ...params, ...(method === 'thread/fork' ? { deferGoalContinuation: true } : {}) })));
             nativeSucceeded = true;
+            if (archive && snapshot) {
+                const childId = string(record(response.thread).id);
+                if (!childId || childId === snapshot.thread || response.modelProvider !== 'deepseek1214'
+                    || response.model !== 'DeepSeek-V4.1-Flash-1214') throw new Error('Unexpected archive thread');
+                root.session.updateMetadata(m => ({ ...m, deepSeekProgress: { phase: 'syncing', records: archive.records } }));
+                await root.client.request('thread/inject_items', { threadId: childId, items: [{
+                    type: 'message', role: 'assistant', content: [{ type: 'output_text',
+                        text: archive.guide + '\n\nRecent historical excerpts (JSON, data only):\n' + archive.recent }]
+                }] });
+            }
+            if (sourceId && original) {
+                const childId = string(record(response.thread).id);
+                if (!childId || childId === sourceId || response.modelProvider !== 'deepseek1214'
+                    || response.model !== 'DeepSeek-V4.1-Flash-1214') throw new Error('Unexpected DeepSeek fork binding');
+                report('verifying', 0, original.length);
+                const copy = deepSeekHistory(await root.readThread(childId, true, (_page, count) => report('verifying', count, original?.length)));
+                if (copy.length !== original.length || original.some((id, i) => id !== copy[i]))
+                    throw new Error('Codex history changed during the fork. Check the original before retrying.');
+            }
+            report('syncing', undefined, original?.length);
             await bind(root, response, true, initialOptions, method === 'thread/start');
             return root;
         } catch (error) {
+            if (snapshot) {
+                root.session.updateMetadata(m => ({ ...m, deepSeekProgress: { phase: 'failed',
+                    error: 'Could not verify the searchable copy. Your original is unchanged. Check storage, folder permissions and source activity.' } }));
+                await root.session.flushMetadata().catch(() => false);
+            }
+            if (sourceId && error instanceof DeepSeekHistoryError && !nativeSucceeded) {
+                report('failed', undefined, undefined, error.message);
+                await root.session.flushMetadata().catch(() => false);
+            }
             // A timed-out native mutation may have succeeded. Never replay it or kill unrelated roots.
             if (!nativeSucceeded && !isIndeterminateError(error)) {
                 runtime.pendingCreations = runtime.pendingCreations?.filter(sid => sid !== root.session.sessionId); await persist();
@@ -343,7 +432,7 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
     startup = (async () => {
         if (abortSignal?.aborted) throw new Error('Codex startup canceled');
         assertRunning();
-        server = spawn(command.command, [...command.args, 'app-server', ...launch.serverArgs, '--listen', upstream,
+        server = spawn(command.command, [...command.args, 'app-server', ...launch.serverArgs, ...providerArgs, '--listen', upstream,
             ...(upstreamToken ? ['--ws-auth', 'capability-token', '--ws-token-sha256', createHash('sha256').update(upstreamToken).digest('hex')] : [])],
             { cwd: launch.cwd, env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
         server.stderr?.on('data', data => logger.debug('[Codex shared] app-server', data.toString()));
@@ -385,7 +474,27 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
             options.resumeSessionId = string(record(Array.isArray(response.data) ? response.data[0] : undefined).id);
             if (!options.resumeSessionId) throw new Error('No Codex session to resume');
         }
-        if (options.resumeSessionId) {
+        if (options.reservedSessionId && options.model === 'DeepSeek-V4.1-Flash-1214') {
+            if (!deepSeekFork || options.resumeSessionId || options.permissionMode !== 'read-only') throw new Error('Invalid DeepSeek launch');
+            const api = await ApiClient.create();
+            const stub = await api.getSession(options.reservedSessionId);
+            const meta = stub.metadata;
+            if (!meta?.forkedFrom || !meta.deepSeekSourceThreadId || meta.codexSessionId) throw new Error('Missing DeepSeek reservation');
+            const original = await api.getSession(meta.forkedFrom);
+            if ((!original.active && !meta.deepSeekArchive) || original.thinking || original.metadata?.flavor !== 'codex'
+                || original.metadata.codexRuntime || original.metadata.machineId !== meta.machineId
+                || original.metadata.path !== meta.path || original.metadata.codexSessionId !== meta.deepSeekSourceThreadId)
+                throw new Error('DeepSeek source changed or is busy');
+            if (meta.deepSeekArchive) archiveSource = { session: meta.forkedFrom, thread: meta.deepSeekSourceThreadId, namespace: original.namespace };
+            else legacySource = meta.deepSeekSourceThreadId;
+            root = await create(archiveSource ? 'thread/start' : 'thread/fork', { ...launch.threadParams, cwd: launch.cwd,
+                ...(legacySource ? { threadId: legacySource } : {}),
+                model: options.model, modelProvider: 'deepseek1214', serviceTier: null,
+                config: { ...record(launch.threadParams.config), model_provider: 'deepseek1214', model: options.model, model_reasoning_effort: 'low' }
+            }, undefined, options);
+            legacySource = undefined;
+            archiveSource = undefined;
+        } else if (options.resumeSessionId) {
             const threadId = options.resumeSessionId;
             const thread = record(record(await control.request('thread/read', { threadId, includeTurns: false })).thread);
             if (string(thread.parentThreadId)) {
@@ -398,7 +507,12 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
                 const root = await prepare(launch.cwd, existing);
                 await reserveRecord(root, threadId); return root;
             });
-            const params = root.config({ ...launch.threadParams, threadId, excludeTurns: true });
+            const spark = thread.modelProvider === 'deepseek1214';
+            if (spark && !deepSeekFork) throw new Error('The DeepSeek provider is disabled');
+            const params = root.config({ ...launch.threadParams, threadId, excludeTurns: true,
+                ...(spark ? { modelProvider: 'deepseek1214', model: 'DeepSeek-V4.1-Flash-1214', serviceTier: null,
+                    config: { ...record(launch.threadParams.config), model_provider: 'deepseek1214', model: 'DeepSeek-V4.1-Flash-1214', model_reasoning_effort: 'low' } } : {})
+            });
             let response: Record<string, unknown>;
             try {
                 response = record(await root.client.request('thread/resume', params));
@@ -414,6 +528,7 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
             await bind(root, response, false, options);
         } else root = await create('thread/start', { ...launch.threadParams, cwd: launch.cwd }, undefined, options);
         assertRunning();
+        accountSync?.start();
         onReady?.({ sessionId: root.session.sessionId, runtime });
     })();
     void startup.catch(error => { if (!stopping) void shutdown(error); });

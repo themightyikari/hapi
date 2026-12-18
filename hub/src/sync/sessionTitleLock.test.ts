@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { machineSpawnPreallocTag } from '../store/sessions'
+import { setNameOnceTitlePolicyEnabled } from '../store/sessionTitleLock'
 import { SessionCache } from './sessionCache'
 import type { EventPublisher } from './eventPublisher'
 
@@ -20,6 +21,28 @@ function setup() {
     }
     return { store, cache, create, write }
 }
+
+it('retains the edited chat name across resume into an auto-named replacement', async () => {
+    const { store, cache, create, write } = setup()
+    setNameOnceTitlePolicyEnabled(true)
+    try {
+        const original = create('original')
+        await cache.renameSession(original.id, 'My name')
+        const replacement = create('replacement')
+        await cache.mergeSessions(original.id, replacement.id, 'default')
+        write(replacement.id, { name: 'Historical agent title' })
+        expect(store.sessions.getSession(replacement.id)?.metadata)
+            .toMatchObject({ name: 'My name', titleLocked: true })
+        const other = create('other')
+        await cache.renameSession(other.id, 'Pinned', true)
+        await cache.mergeSessions(replacement.id, other.id, 'default')
+        expect(store.sessions.getSession(other.id)?.metadata)
+            .toMatchObject({ name: 'Pinned', titleLocked: true })
+    } finally {
+        setNameOnceTitlePolicyEnabled(false)
+        store.close()
+    }
+})
 
 describe('explicit per-session title lock', () => {
     it('preserves summary-only titles through lock-only saves and native updates after unlock', async () => {
@@ -106,7 +129,8 @@ it('persists a lock through a real database close and reopen', () => {
         // Separate processes guarantee an actual restart and release SQLite
         // prepared-statement handles before cleanup on Windows.
         const dbPath = join(directory, 'hapi.db')
-        const imports = `import { Store } from './hub/src/store'; import { SessionCache } from './hub/src/sync/sessionCache';`
+        const imports = `import { Store } from './hub/src/store'; import { setNameOnceTitlePolicyEnabled } from '../store/sessionTitleLock'
+import { SessionCache } from './hub/src/sync/sessionCache';`
         const create = Bun.spawnSync([process.execPath, '-e', imports + `
             const store = new Store(process.argv[1]);
             const cache = new SessionCache(store, { emit() {} });

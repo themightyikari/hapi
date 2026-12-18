@@ -7,10 +7,10 @@ import {
 } from './settings'
 import { setNameOnceTitlePolicyEnabled } from '../store/sessionTitleLock'
 
-const DEFAULT_POLICY: AgentTitlePolicy = 'allow_rename'
+const DEFAULT_POLICY: AgentTitlePolicy = 'name_once'
 
 export function normalizeAgentTitlePolicy(value: unknown): AgentTitlePolicy {
-    return value === 'name_once' ? 'name_once' : DEFAULT_POLICY
+    return value === 'allow_rename' ? 'allow_rename' : DEFAULT_POLICY
 }
 
 export function agentTitlePolicyFromSettings(settings: Settings): AgentTitlePolicy {
