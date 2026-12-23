@@ -95,6 +95,20 @@ describe('resolveSessionHeaderMachineLabel', () => {
 })
 
 describe('SessionHeader', () => {
+    it('exposes both size sliders without opening a menu and expands font choices inline', () => {
+        renderHeader(baseSession())
+        expect(screen.getByRole('slider', { name: 'Chat text' })).toBeVisible()
+        expect(screen.getByRole('slider', { name: 'Interface size' })).toBeVisible()
+        const font = screen.getByRole('button', { name: 'Font' })
+        fireEvent.click(font)
+        expect(screen.getByRole('button', { name: 'Serif' })).toBeVisible()
+        expect(screen.getByRole('slider', { name: 'Line spacing' })).toBeVisible()
+        expect(screen.queryByRole('dialog')).toBeNull()
+        fireEvent.click(font)
+        expect(screen.queryByRole('button', { name: 'Serif' })).toBeNull()
+        expect(screen.getByRole('slider', { name: 'Chat text' })).toBeVisible()
+    })
+
     it.each(['codex', 'claude', 'dsh'] as const)('offers Reopen directly on inactive %s chats', async flavor => {
         const session = baseSession({ active: false, metadata: { flavor, path: '/repo', host: 'Mac' } })
         const api = {

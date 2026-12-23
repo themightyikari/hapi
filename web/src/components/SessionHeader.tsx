@@ -4,7 +4,7 @@ import { DeepSeekForkDialog } from '@/components/DeepSeekForkDialog'
 import { DeepSeekReplyControl } from '@/components/DeepSeekReplyControl'
 import { isLiveLifecycleState } from '@hapi/protocol/sessionLifecycle'
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { ReadingButton } from '@/components/ReadingControls'
+import { ReadingControls } from '@/components/ReadingControls'
 import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import type { Session } from '@/types/api'
 import type { ApiClient } from '@/api/client'
@@ -609,8 +609,6 @@ export function SessionHeader(props: {
                         </button>
                     ) : null}
 
-                    <ReadingButton />
-
                     <button
                         type="button"
                         onClick={handleMenuToggle}
@@ -626,6 +624,8 @@ export function SessionHeader(props: {
                     </button>
                 </div>
             </div>
+
+            <ReadingControls inline />
 
             {(props.agentActivity || showReopen || canForkDeepSeek || nativeLocation) && <div className="tx-toolbar">
                 {nativeLocation && <span className="tx-owner" title={nativeLocation.device}>

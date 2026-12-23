@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { initializeReading } from '@/hooks/useReading'
 import { ReadingControls } from './ReadingControls'
@@ -8,8 +8,22 @@ vi.mock('@/lib/use-translation', () => ({ useTranslation: () => ({ t: (key: stri
 describe('Reading controls', () => {
     const style = document.documentElement.style
     beforeEach(() => {
+        cleanup()
         localStorage.clear()
         initializeReading()
+    })
+
+    it('supports direct resizing and keeps settings through toggling the font row', () => {
+        render(<ReadingControls inline />)
+        fireEvent.click(screen.getByRole('button', { name: 'reading.text +' }))
+        fireEvent.click(screen.getByRole('button', { name: 'reading.scale −' }))
+        fireEvent.click(screen.getByRole('button', { name: 'reading.options' }))
+        fireEvent.click(screen.getByRole('button', { name: 'reading.serif' }))
+        fireEvent.click(screen.getByRole('button', { name: 'reading.options' }))
+        expect(style.getPropertyValue('--reading-size')).toBe('18')
+        expect(style.getPropertyValue('--app-font-scale')).toBe('0.95')
+        expect(style.getPropertyValue('--reading-font')).toContain('Georgia')
+        expect(screen.getAllByRole('slider')).toHaveLength(2)
     })
 
     it('keeps chat size independent from the rest of the interface and restores the selections', () => {
