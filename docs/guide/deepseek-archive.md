@@ -7,8 +7,8 @@ Use **Searchable archive** when a Codex chat has been compacted, contains interr
 ## Make a copy in HAPI
 
 1. Let the source chat finish its turn. Leave it idle until HAPI opens the copy.
-2. Open the original chat and choose **⋮ → Fork with DeepSeek 1214**.
-3. Check **Searchable archive** and select **Create archive copy** once.
+2. Open the original chat and choose **Fork to DeepSeek** in its header. The **⋮** menu also offers **Fork with DeepSeek 1214** on eligible sessions.
+3. Select **Searchable archive**. Check the snapshot size and available space when shown. Allow additional room for the search index and HAPI history. Select **Create archive copy** once.
 4. Follow the five stages below. If macOS asks for access to the project folder, allow the HAPI request on the Mac.
 5. Check that the new chat shows **Searchable archive** and an entry count. **View original** opens the source in another tab.
 
@@ -26,7 +26,7 @@ If the archive option is missing on a supported Codex chat, reload the page and 
 
 Percentages refer to the current stage. A stage can take longer than the others. The timer measures elapsed time. After 30 seconds without a new counter update, the dialog tells you it is still checking the same request.
 
-Close the progress dialog to minimize it. Tap the floating DeepSeek button to expand it. After a reload in the same tab, return to the source, choose **Fork with DeepSeek 1214**, then **View progress**. If the hub restarted or you switched browsers, check for a completed archive in the chat list before starting a second copy. If verification fails, check Mac disk space and confirm the original is idle.
+Close the progress dialog to minimize it. Use the floating DeepSeek button or **View fork progress** in the source header to expand it. After a reload in the same tab, return to the source, choose **Fork with DeepSeek 1214**, then **View progress**. If the hub restarted or you switched browsers, check for a completed archive in the chat list before starting a second copy. If verification fails, check Mac disk space and confirm the original is idle.
 
 ## Ask about older work
 
@@ -52,9 +52,26 @@ Open a DeepSeek-backed Codex conversation and use **Reply limit** under the head
 
 The model can finish early. Input and output share the Spark context window. Raising the reply limit does not increase the input budget. The timeout is the upstream socket timeout and does not guarantee completion.
 
-**Waiting for Spark** means the bridge is waiting for the local queue or inference capacity. The queue wait lasts up to ten minutes. An existing connection can be idle. The bridge checks that spare capacity is available and prefill, decoding and the queue stay at zero for 12 seconds before sharing an apparently idle lane. **Generating** means the bridge has started the model request. If a request times out, inspect any previously executed commands before continuing a task.
+## Parallel work on Spark
 
-The co-located hub and Mac adapter share `~/.hapi/deepseek1214/replies/<codex-thread-id>.json` and temporary activity records under `progress/`. Deploy `reply_limits.py` with `bridge.py` and `service.py`. Keep these files with the Mac adapter when updating HAPI.
+**HAPI lanes 2/3** means the adapter has admitted two model requests across all chats. The limit is the smaller of three and the server's advertised batch size. The meter counts admitted requests, including prefill time. Idle network connections and tools working between model calls do not count as HAPI requests. A separate Spark client can use capacity too.
+
+For independent work, try a prompt like this.
+
+> Use two read-only subagents. Have one check test coverage and the other trace the error path. Review the implementation yourself, wait for both results and combine the findings. Do not edit files.
+
+The bridge uses the collaboration tools Codex advertises on each request. This lets an existing Desktop fork and a new CLI session use different protocols side by side. It forwards the client’s parallel tool setting and can return two spawn calls together. Give each child a self-contained task with a working directory. Children inherit the model, start without a copy of the parent’s conversation and cannot spawn more agents through the bridge.
+
+| Codex tools | How the parent delegates | How results arrive |
+| --- | --- | --- |
+| V1 · `multi_agent_v1` | Send a message and keep the returned agent ID. | Wait for the selected IDs. A wait can return one result at a time. |
+| V2 · `collaboration` | Give each task a unique lowercase name and a message. The bridge sets `fork_turns` to `none`. | Wait for mailbox activity without a target list. Check the incoming reports for each task. |
+
+The lane meter shows model requests across chats. To verify delegation in one conversation, look for successful `spawn_agent` calls and child results. The model still decides whether to use tools. Delegation consumes extra tokens and may offer little benefit on sequential tasks.
+
+**Waiting for Spark** means the request is queued locally. The adapter checks health before admission, waits up to ten minutes and defers to warmup, queued Spark work and unexpected connections. Before the first request, a connected but idle client must show zero prefill, decoding and waiting for 12 seconds with spare capacity. The health check is a snapshot. It cannot reserve capacity against another client arriving concurrently. **Generating** means a model request started. If a request times out, inspect any previously executed commands before continuing.
+
+The co-located hub and Mac adapter share `~/.hapi/deepseek1214/replies/<codex-thread-id>.json`, temporary activity records under `progress/` and aggregate counts in `lanes.json`. The web app hides samples older than 20 seconds. Use the [complete adapter file list](./deepseek-codex-lab.md#install-the-adapter) when updating HAPI.
 
 ## Mac storage and troubleshooting
 

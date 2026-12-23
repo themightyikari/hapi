@@ -23,7 +23,7 @@ agent's integration; their supported syntax varies by agent.
 | GitHub Copilot | `hapi copilot` | ACP (`copilot --acp --stdio`) | ✓ | ✓ | `default` `read-only` `safe-yolo` `yolo` | ✓ |
 | Kimi | `hapi kimi` | ACP (`kimi acp`) | ✓ | ✓ | `default` `read-only` `safe-yolo` `yolo` | ✓ |
 | OpenCode | `hapi opencode` | ACP (`opencode acp`) | ✓ | ✓ | `default` `plan` `yolo` | ✓ |
-| DeepSeek Harness | `hapi dsh` | ACP (`dsh --profile acp` or configured server) | — | ✓ | Managed by DSH ACP composition | ✓* |
+| DeepSeek Harness | `hapi dsh` | ACP (`dsh --profile acp` or configured server) | — | ✓ | Per-chat approvals and sandbox | ✓* |
 | Antigravity (agy) | `hapi agy` | ACP (`agy acp`, agy 1.5.0+); persistent stream-json for older agy | — | ✓ | `request-review` `acceptEdits` `plan` `always-proceed` | ✓ |
 | Pi | `hapi pi` | `pi --mode rpc` (JSON-line RPC over stdio) | — | ✓ | none (always auto-approve) | ✓ |
 | Gemini CLI | — | **Removed** — Google sunset the consumer Gemini CLI (2026-06-18) | — | — | — | — |
@@ -43,7 +43,7 @@ Steer, effort and history controls apply to sessions under remote control. The w
 | GitHub Copilot | — | ✓ | — | — | — |
 | Kimi | — | ✓ | — | — | — |
 | OpenCode | ✓ | ✓ (reasoning effort) | Probed (OpenCode v2) | — | ✓ |
-| DeepSeek Harness | — | — | — | — | — |
+| DeepSeek Harness | Probed (HAPI ACP overlay) | — | — | — | — |
 | Antigravity | ✓ (ACP sessions) | ✓ | — | — | — |
 | Pi | ✓ | ✓ | Probed | — | ✓ |
 
@@ -378,6 +378,49 @@ npm install -g @deepseek-ai/dsh@0.2.0-rc.2
 hapi dsh
 ```
 
+With the optional HAPI steering overlay, queue a correction during a remote
+DSH turn and select **Steer**. For image corrections, use the matching CLI and
+overlay with an image-capable model. Keep the model and reasoning settings unchanged.
+DSH reads the correction at the next model step. A running tool
+can still finish first. **Stop** cancels the current turn. The standard ACP profile
+continues to queue follow-ups. See `tools/dsh-steer/README.md` in this fork for
+the isolated smoke test and worker setup.
+
+Open the gear beside the message box, scroll to **Permissions**, select a mode
+and press **Apply now** or **Apply when idle**. HAPI remembers the applied
+choice for this chat. Switching never answers an existing approval card.
+**Every sandbox exception needs your approval unless Full YOLO is active.**
+This includes a request for broader access for one command, even when the
+tool is allowed in Custom, Auto Edit or Safe YOLO.
+
+| Mode | What HAPI does |
+| --- | --- |
+| Read Only | Requests the DSH read-only sandbox and asks for every tool approval. |
+| Ask Always | Shows every approval request DSH sends. DSH can still perform operations that never request approval. |
+| Default | Uses HAPI's usual approval rules. |
+| Auto Edit | Approves recognized file edits and writes. Shell commands still need approval. |
+| Safe YOLO | Approves one-time requests including shell commands within the configured sandbox. |
+| Full YOLO | Requests `danger-full-access` and automatically approves one-time requests. Confirm only if you trust the chat with files and commands outside the project. |
+| Custom | Approves only the categories you check. Unknown tools, missing details and complex shell commands still ask. |
+
+Custom groups file reads and searches, writes and edits, basic shell commands,
+Git and SSH. The basic shell list is `pwd`, `ls`, `cat`, `head`, `tail`, `wc`,
+`echo`, `date`, `whoami`, `which` and `uname`. Git and SSH cover direct tool
+calls and simple invocations. Either can execute other commands. The categories
+control HAPI approval prompts and cannot restrict what an approved process does.
+
+Entering or leaving Read Only or Full YOLO requires a different DSH sandbox.
+The status bar shows the current and requested mode. Use **Cancel change** while
+waiting. HAPI waits for the turn, queued messages, approvals and child processes
+to finish. HAPI ignores its own idle MCP helper only when the full command
+matches this chat and the helper has no children. Work already queued runs
+with the previous settings. A machine-level
+`DSH_PERMISSION_MODE` prevents sandbox changes. HAPI only replaces the chat's
+DSH child process and requires native resume of the same conversation.
+The DSH overlay must confirm the saved sandbox and approval policy. If the new
+settings fail it attempts to restore the previous settings. Pending changes are
+local to the running worker and expire if that worker exits.
+
 The standalone legacy demo is still published as `@deepseek-ai/dsh-acp-demo`; use
 it through an explicit override and an exact version such as `0.1.0-rc.7` rather
 than npm's stale `latest` tag:
@@ -395,16 +438,15 @@ export HAPI_DSH_ACP_ARGS_JSON='["--dir", "/path/to/deepseek-harness", "run", "de
 hapi dsh
 ```
 
-DSH sessions are remote-only. With a persistent DSH ACP profile, HAPI stores the
+DSH sessions run in remote mode in HAPI. With a shared profile you can also [hand a chat to a native terminal](./import-local-sessions.md#native-handoffs). With a persistent DSH ACP profile, HAPI stores the
 native DSH session id and restores model context with `session/resume` after a
 restart or archive. The resume call does not replay the transcript; HAPI's Hub
 message history remains the source for the chat UI. HAPI does not inject MCP
 servers. Model selection is available: the DSH composition's model catalog is
 exposed through the session RPC `ListDshModels` and applied per turn with ACP
-`session/set_config_option`. Effort pickers are not exposed because the
-official ACP contract leaves that surface to the DSH composition. Pending
+`session/set_config_option`. Available effort settings depend on the worker and the DSH composition. Pending
 one-shot permission requests remain answerable in the standard HAPI UI, but
-the ACP composition owns the overall permission policy. A legacy or
+the installed ACP composition determines which policy changes can be applied. A legacy or
 fresh-session-only server falls back to a new session and surfaces that outcome
 in the chat.
 

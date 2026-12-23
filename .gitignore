@@ -89,6 +89,8 @@ __pycache__/
 /tools/deepseek-lab/*.log
 /tools/deepseek-lab/replies/
 /tools/deepseek-lab/progress/
+/tools/deepseek-lab/lanes.json
+/tools/deepseek-lab/lanes-*.tmp
 /tools/deepseek-lab/.venv/
 /deepseek-archives/
 /.hapi/
