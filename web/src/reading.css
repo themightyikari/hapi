@@ -47,6 +47,9 @@
 .session-rail {
     background-color: var(--rail-bg);
     container-type: inline-size;
+    /* Keep most of the chosen space clickable, with a small gutter between rows. */
+    --row-gutter: min(2px, var(--reading-list-gap, 22px));
+    --row-padding: calc((var(--reading-list-gap, 22px) - var(--row-gutter)) / 2);
 }
 .session-rail [data-testid="session-list-header-row"] {
     min-height: 4.5rem;
@@ -73,12 +76,17 @@
 @container (max-width: 15rem) {
     .rail-brand { display: none; }
 }
+.session-rail .session-row-stack { row-gap: var(--row-gutter); }
+.session-rail .session-row-slot { padding-bottom: var(--row-gutter); }
+.session-rail .session-row-pr { padding-block: var(--row-padding); }
 .session-rail .session-list-row {
     border-radius: .625rem;
     color: var(--app-fg);
 }
 .session-rail .session-list-item {
-    padding: .65rem .7rem;
+    padding: var(--row-padding) .7rem;
+    min-height: max(24px, 1.75rem);
+    justify-content: center;
     border-radius: inherit;
 }
 .session-rail .session-row-header .truncate[title] {
@@ -101,7 +109,9 @@
 .session-rail .session-list-new-button:hover { background-color: color-mix(in srgb, var(--reading-accent) 22%, transparent); }
 .session-rail .text-xs.font-semibold { font-size: max(8px, calc(var(--reading-list, 15px) * .9)); letter-spacing: .01em; }
 .session-rail .session-list-scrollbar-left { padding-inline: .35rem; }
-.session-rail .session-row-quick-action { top: .52rem; }
+.session-rail .session-row-quick-action {
+    top: max(0px, calc(var(--row-padding) - .125rem));
+}
 div.sidebar-resize-handle:not(:hover):not([data-dragging]) {
     background: linear-gradient(to right, var(--rail-bg) 0 1px, var(--app-divider) 1px 2px, var(--app-bg) 2px);
 }

@@ -1249,6 +1249,7 @@ export default {
   'monitor.updated': 'Sampled',
   'reading.options': 'Font',
   'reading.list': 'Chat list',
+  'reading.listGap': 'Chat list spacing',
   'reading.code': 'Code size',
   'reading.gap': 'Message spacing',
   'reading.presets': 'Reading presets',

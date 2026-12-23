@@ -33,9 +33,30 @@ describe('Reading controls', () => {
         expect(style.getPropertyValue('--reading-list')).toBe('15px')
     })
 
+    it('adjusts row spacing without changing sidebar type, chat spacing or app size', () => {
+        localStorage.setItem('hapi-reading', JSON.stringify({ list: 19, gap: 16 }))
+        initializeReading()
+        const view = render(<ReadingControls />)
+        const slider = screen.getByRole('slider', { name: 'reading.listGap' })
+        expect(slider).toHaveValue('22')
+        fireEvent.change(slider, { target: { value: '3' } })
+        expect(style.getPropertyValue('--reading-list-gap')).toBe('3px')
+        expect(style.getPropertyValue('--reading-list')).toBe('19px')
+        expect(style.getPropertyValue('--reading-gap')).toBe('16px')
+        expect(style.getPropertyValue('--app-font-scale')).toBe('1')
+        fireEvent.click(screen.getByRole('button', { name: 'reading.roomy' }))
+        view.unmount()
+        initializeReading()
+        render(<ReadingControls />)
+        expect(screen.getByRole('slider', { name: 'reading.listGap' })).toHaveValue('3')
+        expect(screen.getByRole('slider', { name: 'reading.list' })).toHaveValue('19')
+        fireEvent.click(screen.getByRole('button', { name: 'reading.reset' }))
+        expect(style.getPropertyValue('--reading-list-gap')).toBe('22px')
+    })
+
     it('accepts and restores the new lower end of every range', () => {
         const view = render(<ReadingControls />)
-        const mins = { text: 8, list: 8, code: 8, spacing: 100, gap: 0, width: 320, scale: 50 }
+        const mins = { text: 8, list: 8, listGap: 0, code: 8, spacing: 100, gap: 0, width: 320, scale: 50 }
         for (const [key, min] of Object.entries(mins)) {
             const slider = screen.getByRole('slider', { name: 'reading.' + key })
             expect(slider).toHaveAttribute('min', String(min))

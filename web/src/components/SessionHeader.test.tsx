@@ -101,7 +101,7 @@ describe('SessionHeader', () => {
         expect(screen.queryByRole('slider')).toBeNull()
         fireEvent.click(font)
         expect(await screen.findByRole('dialog', { name: 'Reading settings' })).toBeVisible()
-        for (const name of ['Chat text', 'Chat list', 'Interface size', 'Code size', 'Message spacing', 'Line spacing', 'Reading width']) {
+        for (const name of ['Chat text', 'Chat list', 'Chat list spacing', 'Interface size', 'Code size', 'Message spacing', 'Line spacing', 'Reading width']) {
             expect(screen.getByRole('slider', { name })).toBeVisible()
         }
         expect(screen.getByRole('button', { name: 'Serif' })).toBeVisible()

@@ -1247,6 +1247,7 @@ export default {
   'monitor.updated': '采样时间',
   'reading.options': '字体',
   'reading.list': '会话列表',
+  'reading.listGap': '会话列表间距',
   'reading.code': '代码字号',
   'reading.gap': '消息间距',
   'reading.presets': '阅读预设',

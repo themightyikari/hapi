@@ -1082,6 +1082,7 @@ export default {
   'monitor.updated': 'Измерено',
   'reading.options': 'Шрифт',
   'reading.list': 'Список чатов',
+  'reading.listGap': 'Интервал между чатами',
   'reading.code': 'Размер кода',
   'reading.gap': 'Интервал сообщений',
   'reading.presets': 'Режим чтения',

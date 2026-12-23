@@ -1889,7 +1889,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 {githubPrAwarenessEnabled && primaryPrRef ? (
                     <div
                         data-testid="session-pr-chip-wrap"
-                        className="flex shrink-0 items-center self-start py-2 pr-2"
+                        className="session-row-pr flex shrink-0 items-center self-start pr-2"
                         style={hasQuickAction
                             ? { paddingRight: 'calc(var(--session-row-action-span, 2rem) + 0.5rem)' }
                             : undefined}
@@ -2998,7 +2998,7 @@ export function SessionList(props: {
                     </span>
                 </div>
                 <CollapsiblePanel open={!collapsed || isFiltering}>
-                    <div className="flex flex-col gap-0.5 py-1">
+                    <div className="session-row-stack flex flex-col py-1">
                         {bucketKeys.map((bucketKey) => {
                             const bucket = RUNNING_BUCKETS.find((b) => b.key === bucketKey)
                             const sessions = runningSessions[bucketKey]
@@ -3200,7 +3200,7 @@ export function SessionList(props: {
         return (
             <div className="pl-[2.125rem]" data-testid="session-group-members">
                 <CollapsiblePanel open={open}>
-                    <div className="flex flex-col gap-0.5 pb-1">
+                    <div className="session-row-stack flex flex-col pb-1">
                         {[...members].sort((a, b) => {
                             // Project pins lead, as they do among ordinary project rows.
                             if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1
@@ -3336,7 +3336,7 @@ export function SessionList(props: {
                                     />
                                 </CollapsiblePanel>
                             ) : null}
-                            <div className="pb-0.5">
+                            <div className="session-row-slot">
                                 {renderGroupSessionItem(s)}
                                 {renderGroupMembers(s)}
                             </div>
@@ -4078,7 +4078,7 @@ export function SessionList(props: {
                             </span>
                         </div>
                         <CollapsiblePanel open={!pinnedSectionCollapsed || isFiltering}>
-                                <div className="flex flex-col gap-0.5 py-1">
+                                <div className="session-row-stack flex flex-col py-1">
                                     {globalPinnedSessions.map((s) => (
                                         <Fragment key={s.id}>
                                         <SessionItem

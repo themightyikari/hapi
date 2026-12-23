@@ -66,6 +66,8 @@ export function ReadingControls({ inPopover = false }: { inPopover?: boolean }) 
                 change={size => setReading({ ...reading, size })} />
             <Slider label={t('reading.list')} value={reading.list} unit=" px" {...readingRanges.list}
                 change={list => setReading({ ...reading, list })} />
+            <Slider label={t('reading.listGap')} value={reading.listGap} unit=" px" {...readingRanges.listGap}
+                change={listGap => setReading({ ...reading, listGap })} />
             <Slider label={t('reading.scale')} value={Math.round(fontScale * 100)} unit="%" min={50} max={130} step={5}
                 change={scale => setFontScale((scale / 100) as FontScale)} />
             <Slider label={t('reading.code')} value={reading.code} unit=" px" {...readingRanges.code}
