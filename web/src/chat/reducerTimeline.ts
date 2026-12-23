@@ -1231,14 +1231,23 @@ export function reduceTimeline(
                     const trimmedPrompt = c.prompt.trimStart()
                     if (trimmedPrompt.startsWith('<task-notification>')) {
                         const summary = trimmedPrompt.match(/<summary>([\s\S]*?)<\/summary>/)?.[1]?.trim()
-                        if (summary) {
+                        // A background Agent returns a launch receipt. The later
+                        // task notification is what confirms its actual outcome.
+                        const header = trimmedPrompt.split('<result>', 1)[0]
+                        const toolId = header.match(/<tool-use-id>([^<]+)<\/tool-use-id>/)?.[1]?.trim()
+                        const taskId = header.match(/<task-id>([^<]+)<\/task-id>/)?.[1]?.trim()
+                        const status = header.match(/<status>([^<]+)<\/status>/)?.[1]?.trim()
+                        const result = trimmedPrompt.match(/<result>([\s\S]*?)<\/result>/)?.[1]?.trim()
+                        const taskNotice = status && (toolId || taskId) ? { toolId, taskId, status, result } : undefined
+                        if (summary || taskNotice) {
                             blocks.push({
                                 kind: 'agent-event',
                                 id: `${msg.id}:${idx}`,
                                 createdAt: msg.createdAt,
                                 invokedAt: msg.invokedAt,
                                 model: msg.model,
-                                event: { type: 'message', message: summary },
+                                event: { type: 'message', message: summary || status || '' },
+                                taskNotice,
                                 meta: msg.meta
                             })
                         }

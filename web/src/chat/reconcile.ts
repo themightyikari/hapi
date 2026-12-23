@@ -210,6 +210,10 @@ function areCodexReviewBlocksEqual(left: CodexReviewBlock, right: CodexReviewBlo
 
 function areAgentEventBlocksEqual(left: AgentEventBlock, right: AgentEventBlock): boolean {
     return left.createdAt === right.createdAt
+        && left.taskNotice?.toolId === right.taskNotice?.toolId
+        && left.taskNotice?.taskId === right.taskNotice?.taskId
+        && left.taskNotice?.status === right.taskNotice?.status
+        && left.taskNotice?.result === right.taskNotice?.result
         && left.meta === right.meta
         && areAgentEventsEqual(left.event, right.event)
 }

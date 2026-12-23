@@ -161,6 +161,17 @@ function isVisible(op: Op): boolean {
 }
 
 describe('SessionChat config control visibility', () => {
+    it.each(['codex', 'claude', 'dsh', 'codex-1214', null])('always shows subagent access for %s, including archived chats', flavor => {
+        const session = flavor === 'codex-1214'
+            ? { ...makeSession('codex', false), model: 'DeepSeek-V4.1-Flash-1214' }
+            : makeSession(flavor, false)
+        for (const active of [true, false]) {
+            const view = render(shell({ ...session, active }))
+            expect(view.getByRole('button', { name: /Subagents/ })).toBeTruthy()
+            view.unmount()
+        }
+    })
+
     for (const op of ['model', 'effort', 'modelReasoningEffort'] as const) {
         it(`pins ${op} visibility for every flavor and local state`, async () => {
             for (const flavor of FLAVORS) {

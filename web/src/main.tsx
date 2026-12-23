@@ -8,6 +8,7 @@ import { RouterProvider, createMemoryHistory } from '@tanstack/react-router'
 import './index.css'
 import { initializeFontScale } from '@/hooks/useFontScale'
 import { initializeReading } from '@/hooks/useReading'
+import { applyAppearanceReset } from '@/lib/appearanceReset'
 import { getTelegramWebApp, isTelegramEnvironment, loadTelegramSdk } from './hooks/useTelegram'
 import { queryClient } from './lib/query-client'
 import { createAppRouter } from './router'
@@ -37,6 +38,14 @@ function getInitialPath(): string {
 }
 
 async function bootstrap() {
+    if (import.meta.env.VITE_APPEARANCE_RESET_SHA256) {
+        // Theme modules read preferences during import. Reload once after the
+        // reset fragment is consumed so even the pre-paint script sees dark mode.
+        if (await applyAppearanceReset(import.meta.env.VITE_APPEARANCE_RESET_SHA256)) {
+            window.location.reload()
+            return
+        }
+    }
     installScrollRestorationGuard()
     initializeFontScale()
     initializeReading()

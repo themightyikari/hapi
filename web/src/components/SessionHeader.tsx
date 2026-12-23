@@ -3,7 +3,7 @@ import { useLocations, isAway, actionLabel, HandoffDialog } from './NativeHandof
 import { DeepSeekForkDialog } from '@/components/DeepSeekForkDialog'
 import { DeepSeekReplyControl } from '@/components/DeepSeekReplyControl'
 import { isLiveLifecycleState } from '@hapi/protocol/sessionLifecycle'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ReadingButton } from '@/components/ReadingControls'
 import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import type { Session } from '@/types/api'
@@ -177,6 +177,7 @@ function ModelChangingStatus() {
 
 export function SessionHeader(props: {
     session: Session
+    agentActivity?: ReactNode
     serviceTier?: string | null
     onBack: () => void
     onToggleFiles?: () => void
@@ -626,10 +627,11 @@ export function SessionHeader(props: {
                 </div>
             </div>
 
-            {(showReopen || canForkDeepSeek || nativeLocation) && <div className="tx-toolbar">
+            {(props.agentActivity || showReopen || canForkDeepSeek || nativeLocation) && <div className="tx-toolbar">
                 {nativeLocation && <span className="tx-owner" title={nativeLocation.device}>
                     <i data-away={isAway(nativeLocation)}/>{nativeLocation.app} · {nativeLocation.device}
                 </span>}
+                {props.agentActivity}
                 {showReopen && <button type="button" className="tx-reopen" onClick={handleReopen}
                     disabled={isActionPending || !!props.reopenDisabledReason || nativeLocation?.reason === 'Device offline'}
                     aria-busy={isActionPending}

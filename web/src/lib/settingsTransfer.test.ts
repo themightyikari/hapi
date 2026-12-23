@@ -55,6 +55,8 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi-voice-context-notice',
     'hapi.scratchlist.v2.banner-dismissed.',
     'hapi.scratchlist.v2.migrated.',
+    'hapi-appearance-reset',
+    'hapi-chat-scale', // Retired QuickScale preference, removed on a display reset.
     // Not storage keys: event names and the export file format tag
     'hapi-web-settings',
     'hapi-chat-shortcuts-change',

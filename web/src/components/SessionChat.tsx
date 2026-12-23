@@ -104,6 +104,7 @@ import { useSessionInputTranslation } from '@/hooks/useSessionInputTranslation'
 import type { SendMessageAcceptance } from '@/hooks/mutations/useSendMessage'
 import { handoffComposerDraft, transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
 import { SessionHeader } from '@/components/SessionHeader'
+import { AgentThreads } from '@/components/AgentThreads'
 import { CursorMigrationBanner } from '@/components/CursorMigrationBanner'
 import { ModelErrorBanner, hasActiveModelError, isBridgeSettling, shouldKeepPendingBridge, visibleBridgeFailureReason } from '@/components/ModelErrorBanner'
 import { TeamPanel } from '@/components/TeamPanel'
@@ -2344,6 +2345,14 @@ function SessionChatInner(props: SessionChatProps) {
     return (
         <div className="chat-workspace flex h-full min-h-0 flex-col">
             <SessionHeader
+                agentActivity={<AgentThreads
+                    key={props.session.id}
+                    blocks={reconciled.blocks}
+                    active={props.session.active}
+                    loading={props.isLoadingMoreMessages}
+                    loadOlder={props.hasMoreMessages ? props.onLoadMore : undefined}
+                    loadNewer={props.hasMoreNewerMessages ? props.onLoadNewer : undefined}
+                />}
                 session={props.session}
                 serviceTier={effectiveCodexServiceTier}
                 onBack={props.onBack}

@@ -321,6 +321,7 @@ export type GeneratedImageBlock = {
 
 export type AgentEventBlock = {
     kind: 'agent-event'
+    taskNotice?: { toolId?: string; taskId?: string; status: string; result?: string }
     id: string
     createdAt: number
     invokedAt?: number | null

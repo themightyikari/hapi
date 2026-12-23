@@ -77,7 +77,7 @@ function buildBackgroundTerminals(
     })
 }
 
-function subagentTitle(block: ToolCallBlock): string {
+export function subagentTitle(block: ToolCallBlock): string {
     if (block.tool.name === 'CodexAgent') {
         return getCodexAgentSummary(block.tool.input) ?? 'Agent'
     }
@@ -88,7 +88,7 @@ function subagentTitle(block: ToolCallBlock): string {
     return getInputStringAny(block.tool.input, ['subagent_type', 'agent_type']) ?? 'Agent'
 }
 
-function subagentFromBlock(block: ToolCallBlock): SessionStatusSubagent | null {
+export function subagentFromBlock(block: ToolCallBlock): SessionStatusSubagent | null {
     if (block.tool.name !== 'CodexAgent' && !isSubagentToolName(block.tool.name)) return null
     if (block.tool.state === 'completed') return null
 
