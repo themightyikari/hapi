@@ -1,11 +1,11 @@
-import { useId, useState } from 'react'
+import * as Popover from '@radix-ui/react-popover'
+import { CloseIcon } from '@/components/icons'
 import { useFontScale, type FontScale } from '@/hooks/useFontScale'
 import { readingDefaults, useReading } from '@/hooks/useReading'
 import { useTranslation } from '@/lib/use-translation'
 
-function Slider({ label, compact, value, unit, min, max, step, change }: {
+function Slider({ label, value, unit, min, max, step, change }: {
     label: string
-    compact?: string
     value: number
     unit: string
     min: number
@@ -16,7 +16,6 @@ function Slider({ label, compact, value, unit, min, max, step, change }: {
     return (
         <div className="reading-slider">
             <span className="reading-label">{label}</span>
-            {compact && <span className="reading-compact" aria-hidden="true">{compact}</span>}
             <span className="reading-value">{value}{unit}</span>
             <div className="reading-track">
                 <button type="button" aria-label={label + ' −'} disabled={value <= min}
@@ -32,62 +31,79 @@ function Slider({ label, compact, value, unit, min, max, step, change }: {
     )
 }
 
-export function ReadingControls({ inline = false }: { inline?: boolean }) {
+const presets = {
+    compact: { size: 15, code: 13, spacing: 145, gap: 6 },
+    balanced: { size: 17, code: 14, spacing: 165, gap: 12 },
+    roomy: { size: 20, code: 16, spacing: 180, gap: 20 }
+}
+
+export function ReadingControls({ inPopover = false }: { inPopover?: boolean }) {
     const { t } = useTranslation()
     const [reading, setReading] = useReading()
     const { fontScale, setFontScale } = useFontScale()
-    const [expanded, setExpanded] = useState(false)
-    const optionsId = useId()
-
-    const sizes = <>
-        <Slider label={t('reading.text')} compact={inline ? t('reading.textShort') : undefined} value={reading.size} unit=" px" min={14} max={26} step={1}
-            change={size => setReading({ ...reading, size })} />
-        <Slider label={t('reading.scale')} compact={inline ? t('reading.scaleShort') : undefined} value={Math.round(fontScale * 100)} unit="%" min={80} max={130} step={5}
-            change={scale => setFontScale((scale / 100) as FontScale)} />
-    </>
-    const reset = <button type="button" className="reading-reset" onClick={() => {
-        setReading(readingDefaults)
-        setFontScale(1)
-    }}>{t('reading.reset')}</button>
-    const options = <>
-        <div className="reading-faces" role="group" aria-label={t('reading.font')}>
-            {(['sans', 'serif', 'mono'] as const).map(font => (
-                <button type="button" key={font} data-face={font} aria-pressed={reading.font === font}
-                    onClick={() => setReading({ ...reading, font })}>{t(`reading.${font}`)}</button>
-            ))}
-        </div>
-        <Slider label={t('reading.spacing')} value={reading.spacing} unit="%" min={135} max={200} step={5}
-            change={spacing => setReading({ ...reading, spacing })} />
-        <div className="reading-width">
-            <Slider label={t('reading.width')} value={reading.width} unit=" px" min={600} max={1200} step={20}
-                change={width => setReading({ ...reading, width })} />
-        </div>
-    </>
-
-    if (!inline) return (
+    return (
         <div className="reading-controls">
-            <div className="reading-title"><strong>{t('reading.title')}</strong>{reset}</div>
-            {sizes}
-            {options}
+            <div className="reading-title">
+                <strong>{t('reading.title')}</strong>
+                <button type="button" onClick={() => {
+                    setReading(readingDefaults)
+                    setFontScale(1)
+                }}>{t('reading.reset')}</button>
+                {inPopover && <Popover.Close aria-label={t('button.close')} className="reading-close">
+                    <CloseIcon className="h-4 w-4" />
+                </Popover.Close>}
+            </div>
+            <div className="reading-faces" role="group" aria-label={t('reading.presets')}>
+                {(['compact', 'balanced', 'roomy'] as const).map(name => {
+                    const p = presets[name]
+                    const selected = reading.size === p.size && reading.code === p.code
+                        && reading.spacing === p.spacing && reading.gap === p.gap
+                    return <button key={name} type="button" aria-pressed={selected}
+                        onClick={() => setReading({ ...reading, ...p })}>{t('reading.' + name)}</button>
+                })}
+            </div>
+            <Slider label={t('reading.text')} value={reading.size} unit=" px" min={14} max={26} step={1}
+                change={size => setReading({ ...reading, size })} />
+            <Slider label={t('reading.scale')} value={Math.round(fontScale * 100)} unit="%" min={80} max={130} step={5}
+                change={scale => setFontScale((scale / 100) as FontScale)} />
+            <Slider label={t('reading.code')} value={reading.code} unit=" px" min={11} max={24} step={1}
+                change={code => setReading({ ...reading, code })} />
+            <div className="reading-faces" role="group" aria-label={t('reading.font')}>
+                {(['sans', 'serif', 'mono'] as const).map(font => (
+                    <button type="button" key={font} data-face={font} aria-pressed={reading.font === font}
+                        onClick={() => setReading({ ...reading, font })}>{t(`reading.${font}`)}</button>
+                ))}
+            </div>
+            <Slider label={t('reading.spacing')} value={reading.spacing} unit="%" min={135} max={200} step={5}
+                change={spacing => setReading({ ...reading, spacing })} />
+            <Slider label={t('reading.gap')} value={reading.gap} unit=" px" min={4} max={32} step={1}
+                change={gap => setReading({ ...reading, gap })} />
+            <div className="reading-width">
+                <Slider label={t('reading.width')} value={reading.width} unit=" px" min={600} max={1200} step={20}
+                    change={width => setReading({ ...reading, width })} />
+            </div>
         </div>
     )
+}
 
+export function ReadingButton() {
+    const { t } = useTranslation()
     return (
-        <section className="reading-bar" aria-label={t('reading.title')}>
-            <div className="reading-strip">
-                {sizes}
-                <button type="button" className="reading-options-button" aria-expanded={expanded}
-                    aria-controls={optionsId} onClick={() => setExpanded(value => !value)}>
-                    <span aria-hidden="true">Aa</span>{t('reading.options')}
-                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                        <path d="m4 6 4 4 4-4" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
-                    </svg>
-                </button>
-            </div>
-            <div className="reading-options" id={optionsId} hidden={!expanded}>
-                {options}
-                {reset}
-            </div>
-        </section>
+        <Popover.Root>
+            <Popover.Trigger type="button" className="reading-trigger" title={t('reading.title')}>
+                <span aria-hidden="true">Aa</span>{t('reading.options')}
+            </Popover.Trigger>
+            <Popover.Portal>
+                <Popover.Content align="end" collisionPadding={10} sideOffset={8}
+                    className="reading-panel" aria-label={t('reading.title')}
+                    onOpenAutoFocus={event => {
+                        event.preventDefault()
+                        const panel = event.currentTarget as HTMLElement
+                        panel.querySelector('input')?.focus({ preventScroll: true })
+                    }}>
+                    <ReadingControls inPopover />
+                </Popover.Content>
+            </Popover.Portal>
+        </Popover.Root>
     )
 }
