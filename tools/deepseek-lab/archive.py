@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sqlite3
+import shutil
 import sys
 import time
 import uuid
@@ -31,7 +32,6 @@ def read_only(path):
 
 
 def snapshot(home, codex, source, thread, child, namespace):
-    import zstandard
     os.umask(0o077)
     for x in (source, thread, child):
         check(str(uuid.UUID(x)) == x, 'Invalid binding')
@@ -56,6 +56,17 @@ def snapshot(home, codex, source, thread, child, namespace):
     check(not base.is_symlink(), 'Unexpected archive path')
     folder = base/(child+'.partial')
     folder.mkdir(mode=0o700)
+    try:
+        _populate(folder, raw, identity, identity0, source_db, source, namespace, thread, child, size)
+        folder.rename(base/child)
+    finally:
+        # Only this call's newly created, unpublished directory is disposable.
+        if folder.exists():
+            shutil.rmtree(folder)
+
+
+def _populate(folder, raw, identity, identity0, source_db, source, namespace, thread, child, size):
+    import zstandard
     frozen = folder/'rollout.jsonl'
     digest = hashlib.sha256()
     with raw.open('rb') as f, frozen.open('xb') as out:
@@ -164,7 +175,6 @@ def snapshot(home, codex, source, thread, child, namespace):
     (folder/'history.py').write_bytes(Path(__file__).read_bytes())
     for file in folder.iterdir():
         file.chmod(0o400)
-    folder.rename(base/child)
     report('integrity', 3, 3, records)
 
 

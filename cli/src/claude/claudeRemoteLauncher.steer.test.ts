@@ -12,7 +12,6 @@ const harness = vi.hoisted(() => ({
     deliveries: [] as Array<(delivered: boolean) => void>,
     endTurn: null as (() => void) | null,
     signal: null as AbortSignal | null,
-    denyPendingForSteer: vi.fn(),
     pendingDecision: false
 }))
 
@@ -50,7 +49,6 @@ vi.mock('./utils/permissionHandler', () => ({
         reset(): void {}
         isAborted(): boolean { return false }
         handleModeChange(): void {}
-        denyPendingForSteer = harness.denyPendingForSteer
         hasPendingRequests = () => harness.pendingDecision
     }
 }))
@@ -154,7 +152,6 @@ describe('claudeRemoteLauncher steer', () => {
         harness.deliveries = []
         harness.endTurn = null
         harness.signal = null
-        harness.denyPendingForSteer.mockClear()
         harness.pendingDecision = false
     })
 
@@ -165,7 +162,6 @@ describe('claudeRemoteLauncher steer', () => {
 
             await expect(steer('steer-1')).resolves.toEqual({ steered: true })
             expect(harness.steered).toEqual(['Also run lint'])
-            expect(harness.denyPendingForSteer).toHaveBeenCalledOnce()
             expect(client.setSteerDeliveryState).toHaveBeenCalledWith(['steer-1'], 'dispatching')
             expect(client.notePendingHubPromptEcho).toHaveBeenCalledWith('Also run lint', ['steer-1'])
             expect(queue.size()).toBe(0)
@@ -200,14 +196,13 @@ describe('claudeRemoteLauncher steer', () => {
             })
             await expect(steer('missing')).resolves.toEqual({ steered: false, error: 'Message not in queue' })
             expect(harness.steered).toEqual([])
-            expect(harness.denyPendingForSteer).not.toHaveBeenCalled()
             expect(queue.pendingLocalIds()).toEqual(['other-mode', 'command'])
         } finally {
             await stop()
         }
     })
 
-    it('keeps an automatic steer queued when a decision opens before dispatch', async () => {
+    it.each([false, true])('keeps a steer queued when a decision opens before dispatch (automatic=%s)', async (automatic) => {
         const { client, queue, steer, stop } = await startTurn()
         try {
             queue.push('Also run lint', DEFAULT_MODE, 'steer-1')
@@ -217,15 +212,14 @@ describe('claudeRemoteLauncher steer', () => {
                 return true
             })
 
-            await expect(steer('steer-1', true)).resolves.toEqual({ steered: false, error: 'A decision is pending' })
+            await expect(steer('steer-1', automatic)).resolves.toEqual({ steered: false, error: 'A decision is pending' })
             expect(harness.steered).toEqual([])
-            expect(harness.denyPendingForSteer).not.toHaveBeenCalled()
             expect(client.setSteerDeliveryState).toHaveBeenLastCalledWith(['steer-1'], 'queued')
             expect(queue.pendingLocalIds()).toContain('steer-1')
 
-            // The user's own Steer still answers for them.
+            harness.pendingDecision = false
             await expect(steer('steer-1')).resolves.toEqual({ steered: true })
-            expect(harness.denyPendingForSteer).toHaveBeenCalledOnce()
+            expect(harness.steered).toEqual(['Also run lint'])
         } finally {
             await stop()
         }

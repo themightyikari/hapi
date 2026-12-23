@@ -17,6 +17,8 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi.push.disabled',
     'hapi.push.vapidKey',
     'hapi-sidebar-width',
+    'hapi-scale-change',
+    'hapi.deepseek.',
     // Trust grant: an imported file must not be able to allow link schemes
     'hapi-allowed-schemes',
     // Data, drafts, history, last-used values

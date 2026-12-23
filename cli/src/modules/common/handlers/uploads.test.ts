@@ -37,6 +37,8 @@ describe('isPathWithinUploadDir', () => {
             const original = await stat(path!);
             expect(isAuthorizedUploadFile(path!, sessionId, original)).toBe(true);
             expect(isAuthorizedUploadFile(path!, 'another-session', original)).toBe(false);
+            await cleanupUploadDir(sessionId);
+            expect(isAuthorizedUploadFile(path!, sessionId, await stat(path!))).toBe(true);
             // The lexical upload path can canonicalize differently (notably
             // /var -> /private/var on Darwin). Authorization and opened-file
             // identity deliberately use the exact registered path.
@@ -188,6 +190,7 @@ describe('chunked upload handlers', () => {
             expect(finalRes).toMatchObject({ success: true, path: expect.any(String) });
             expect(await readFile(finalRes.path)).toEqual(total);
 
+            await cleanupUploadDir(sessionId);
             const info = await stat(finalRes.path);
             expect(isAuthorizedUploadFile(finalRes.path, sessionId, info)).toBe(true);
             expect(isAuthorizedUploadFile(finalRes.path, 'other-session', info)).toBe(false);

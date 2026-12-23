@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 
-export type FontScale = 0.8 | 0.9 | 1 | 1.1 | 1.2 | 1.3
+export type FontScale = 0.8 | 0.85 | 0.9 | 0.95 | 1 | 1.05 | 1.1 | 1.15 | 1.2 | 1.25 | 1.3
 
 export function getFontScaleOptions(): ReadonlyArray<{ value: FontScale; label: string }> {
     return [
@@ -58,8 +58,8 @@ function safeRemoveItem(key: string): void {
 
 function parseFontScale(raw: string | null): FontScale {
     const value = Number(raw)
-    if (value === 0.8 || value === 0.9 || value === 1 || value === 1.1 || value === 1.2 || value === 1.3) {
-        return value
+    if (value >= 0.8 && value <= 1.3 && Number.isInteger(value * 20)) {
+        return value as FontScale
     }
     return 1
 }
@@ -92,7 +92,7 @@ export function useFontScale(): { fontScale: FontScale; setFontScale: (scale: Fo
         }
 
         const onStorage = (event: StorageEvent) => {
-            if (event.key !== getFontScaleStorageKey()) {
+            if (event.key !== null && event.key !== getFontScaleStorageKey()) {
                 return
             }
             const nextScale = parseFontScale(event.newValue)
@@ -100,11 +100,17 @@ export function useFontScale(): { fontScale: FontScale; setFontScale: (scale: Fo
         }
 
         window.addEventListener('storage', onStorage)
-        return () => window.removeEventListener('storage', onStorage)
+        const onLocal = (event: Event) => setFontScaleState((event as CustomEvent<FontScale>).detail)
+        window.addEventListener('hapi-scale-change', onLocal)
+        return () => {
+            window.removeEventListener('storage', onStorage)
+            window.removeEventListener('hapi-scale-change', onLocal)
+        }
     }, [])
 
     const setFontScale = useCallback((scale: FontScale) => {
         setFontScaleState(scale)
+        window.dispatchEvent(new CustomEvent('hapi-scale-change', { detail: scale }))
 
         if (scale === 1) {
             safeRemoveItem(getFontScaleStorageKey())

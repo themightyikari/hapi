@@ -140,7 +140,7 @@ def project(body, sid):
         elif kind in ('additional_tools', 'reasoning'):
             continue  # Current functions come exclusively from body.tools.
         elif kind == 'agent_message':
-            rows.append(dict(role='assistant', content='[Historical agent message] ' + text_parts(item['content'])))
+            rows.append(dict(item, content=text_parts(item['content'])))
         elif kind == 'custom_tool_call' or (kind == 'function_call' and item['name'] not in functions):
             cid = item['call_id']
             if cid in legacy:

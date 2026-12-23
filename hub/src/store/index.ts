@@ -113,6 +113,14 @@ export class Store {
      * in-memory stores. Used by the legacy → ACP migrator (#824) to take a
      * backup before a bulk run; treat as read-only.
      */
+    // Lab-only state lives alongside the session, never in its transcript or agent metadata.
+    nativeCheckpoints(): Database {
+        this.db.exec(`CREATE TABLE IF NOT EXISTS native_handoff (
+            id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+            checkpoint TEXT NOT NULL)`)
+        return this.db
+    }
+
     get dbPath(): string {
         return this._dbPath
     }

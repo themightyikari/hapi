@@ -51,7 +51,7 @@ function resolveSessionTranscriptFile(workingDirectory: string, sessionId: strin
  * history point" for boundaries that were still recorded. Path resolution is
  * therefore delegated to the relocation-aware resolver.
  */
-export function readNativeTurns(workingDirectory: string, sessionId: string): NativeTurn[] {
+export function readNativeChain(workingDirectory: string, sessionId: string): TranscriptEntry[] {
     const file = resolveSessionTranscriptFile(workingDirectory, sessionId)
     if (!existsSync(file)) return []
 
@@ -105,8 +105,11 @@ export function readNativeTurns(workingDirectory: string, sessionId: string): Na
         chain.push(node.entry)
         cursor = node.parent
     }
-    chain.reverse()
+    return chain.reverse()
+}
 
+export function readNativeTurns(workingDirectory: string, sessionId: string): NativeTurn[] {
+    const chain = readNativeChain(workingDirectory, sessionId)
     const turns: NativeTurn[] = []
     for (const entry of chain) {
         if (entry.type !== 'user' && entry.type !== 'assistant') continue

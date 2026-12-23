@@ -2,11 +2,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MessageQueue2 } from '@/utils/MessageQueue2'
 import type { DshMode } from './types'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
+import type { PermissionRequest } from '@/agent/types'
 
 const FLASH = '["deepseek-official","deepseek-flash"]'
 const PRO = '["deepseek-official","deepseek-v4-pro"]'
 
 const harness = vi.hoisted(() => ({
+    steering: false,
+    taggedExceptions: true,
+    rejectPreset: false,
     // Latest created backend (existing tests assert against it); `backends`
     // records every creation in order so respawn tests can tell the dead
     // backend from its replacement apart.
@@ -38,6 +42,7 @@ const harness = vi.hoisted(() => ({
     // permission-mode getter consulted by the ACP permission bridge on every
     // permission request.
     permissionGetMode: null as (() => string | undefined) | null,
+    requiresUser: null as ((request: PermissionRequest) => boolean) | null,
     // Captured 4th constructor arg (options): onCancelIssued arms the dsh
     // implicit session-end detector on permission 'abort' decisions.
     permissionCancelIssued: null as (() => void) | null,
@@ -75,6 +80,16 @@ vi.mock('./utils/dshBackend', () => ({
     createDshBackend: vi.fn((_env?: unknown, opts?: { permissionMode?: string }) => {
         harness.createCalls.push({ opts })
         const backend = {
+            supportsDshSteering: vi.fn(() => harness.steering),
+            supportsDshImageSteering: vi.fn(() => harness.steering && harness.supportsImages),
+            supportsDshPermissions: vi.fn(() => harness.taggedExceptions),
+            isPromptRequestInFlight: vi.fn(() => true),
+            canRestartDshWorker: vi.fn(() => true),
+            sendExtensionRequest: vi.fn(async (method: string, params: { preset?: string }) =>
+                method === '_hapi/permission'
+                    ? { applied: !(harness.rejectPreset && params.preset === 'danger-full-access'), preset: params.preset,
+                        approval: params.preset === 'danger-full-access' ? 'never' : 'ask' }
+                    : { accepted: true }),
             initialize: vi.fn(async () => {
                 if (harness.initializeErrorQueue.length > 0) {
                     const error = harness.initializeErrorQueue.shift()
@@ -92,12 +107,15 @@ vi.mock('./utils/dshBackend', () => ({
                 if (harness.newSessionError) throw harness.newSessionError
                 return `dsh-session-${harness.newSessionCalls.length}`
             }),
-            prompt: vi.fn(async (sessionId: string, content: unknown[], onUpdate: (message: unknown) => void) => {
+            prompt: vi.fn(async (sessionId: string, content: unknown[], onUpdate: (message: unknown) => void,
+                options?: { timing: { onSent: () => void; onAnswered: () => void } }) => {
+                options?.timing.onSent()
                 harness.promptSessionIds.push(sessionId)
                 harness.prompts.push(content)
                 if (harness.promptBlocker) {
                     await harness.promptBlocker
                 }
+                options?.timing.onAnswered()
                 if (harness.promptErrorQueue.length > 0) {
                     const error = harness.promptErrorQueue.shift()
                     if (error) throw error
@@ -183,12 +201,14 @@ vi.mock('@/modules/common/permission/AcpPermissionHandler', () => ({
             _session: unknown,
             _backend: unknown,
             getPermissionMode: () => string | undefined,
-            options?: { onCancelIssued?: () => void }
+            options?: { onCancelIssued?: () => void; requiresUser?: (request: PermissionRequest) => boolean }
         ) {
             harness.permissionGetMode = getPermissionMode
+            harness.requiresUser = options?.requiresUser ?? null
             harness.permissionCancelIssued = options?.onCancelIssued ?? null
         }
         async cancelAll(reason?: string): Promise<void> { await harness.cancelAll(reason) }
+        hasPendingRequests() { return false }
     }
 }))
 
@@ -227,6 +247,11 @@ function createSession(queue = createQueue(), sessionId: string | null = null) {
         path: '/tmp/dsh-test',
         logPath: '/tmp/dsh-test/hapi.log',
         client: {
+            sessionId: 'hub-test',
+            updateAgentState: vi.fn((fn: (s: object) => object) => fn({})),
+            setSteerDeliveryState: vi.fn(async () => true),
+            emitMessagesConsumed: vi.fn(),
+            emitSteerIndeterminate: vi.fn(),
             rpcHandlerManager: { registerHandler: vi.fn() },
             updateMetadata: vi.fn((fn: (metadata: unknown) => unknown) => fn({})),
             flushMetadata: vi.fn(async () => true)
@@ -242,6 +267,7 @@ function createSession(queue = createQueue(), sessionId: string | null = null) {
         // Annotated wide so tests can override the method with any mode (or
         // undefined) — the launcher only reads it through the captured getter.
         getPermissionMode: (): string | undefined => 'default',
+        applyDshMode: vi.fn(),
         onThinkingChange: vi.fn(),
         sendAgentMessage: vi.fn(),
         sendSessionEvent: vi.fn()
@@ -280,6 +306,7 @@ describe('DshRemoteLauncher', () => {
         harness.newSessionError = null
         harness.resumeBlocker = null
         harness.permissionGetMode = null
+        harness.requiresUser = null
         harness.permissionCancelIssued = null
         harness.promptBlocker = null
         harness.promptContentBlocker = null
@@ -294,8 +321,94 @@ describe('DshRemoteLauncher', () => {
         harness.cancelAll.mockReset().mockResolvedValue(undefined)
         harness.setConfigOptionErrorQueue = []
         harness.supportsImages = false
+        harness.steering = false
+        harness.taggedExceptions = true
+        harness.rejectPreset = false
         harness.promptContentInputs = []
     })
+
+    it.each(['accepted', 'rejected', 'unknown', 'stock', 'changed-mode', 'disconnect'] as const)(
+        'routes a queued correction through DSH safely (%s)', async outcome => {
+            harness.steering = outcome !== 'stock'
+            const session = createSessionWithBatches([['original', {}]], null, false)
+            let release!: () => void
+            harness.promptBlocker = new Promise<void>(resolve => { release = resolve })
+            const done = new DshRemoteLauncher(session as never).launch()
+            try {
+                await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+                const rpc = session.client.rpcHandlerManager.registerHandler.mock.calls
+                    .find(c => c[0] === RPC_METHODS.SteerQueuedMessage)![1]
+                const backend = harness.backend!
+                if (outcome === 'rejected') backend.sendExtensionRequest.mockResolvedValue({ accepted: false })
+                if (outcome === 'unknown') backend.sendExtensionRequest.mockRejectedValue(new Error('timeout'))
+                if (outcome === 'disconnect') harness.promptErrorQueue.push(deadTransportError())
+                session.queue.push('correction', outcome === 'changed-mode' ? { model: PRO } : {}, 'row')
+                const accepted = outcome === 'accepted' || outcome === 'disconnect'
+                expect(await rpc({ localId: 'row' })).toMatchObject({ steered: accepted })
+                if (accepted) {
+                    expect(backend.sendExtensionRequest).toHaveBeenCalledWith('_hapi/steer', {
+                        sessionId: 'dsh-session-1', localId: 'row', text: 'correction'
+                    }, { timeoutMs: 5000 })
+                    expect(await rpc({ localId: 'row' })).toMatchObject({ steered: false })
+                    expect(backend.sendExtensionRequest).toHaveBeenCalledTimes(1)
+                    expect(session.client.emitMessagesConsumed).toHaveBeenCalledWith(['row'], { steered: true })
+                } else {
+                    expect(session.client.emitMessagesConsumed).not.toHaveBeenCalled()
+                }
+                if (outcome === 'unknown') expect(session.client.emitSteerIndeterminate).toHaveBeenCalledWith(['row'])
+                if (outcome === 'stock' || outcome === 'changed-mode') expect(backend.sendExtensionRequest).not.toHaveBeenCalled()
+                expect(backend.cancelPrompt).not.toHaveBeenCalled()
+            } finally {
+                session.queue.close()
+                release()
+                await done
+            }
+            expect(harness.prompts).toHaveLength(['accepted', 'unknown', 'disconnect'].includes(outcome) ? 1 : 2)
+            if (outcome !== 'stock') {
+                expect(session.client.updateAgentState.mock.results.at(-1)?.value).toMatchObject({ steeringActive: false })
+            }
+        })
+
+    it.each(['caption', 'images-only', 'text-after-image', 'unsupported', 'partial', 'changed-effort'])(
+        'steers attachments without dropping or replaying images (%s)', async kind => {
+            harness.steering = true
+            harness.supportsImages = kind !== 'unsupported'
+            harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
+            const images = ['one', 'two', 'three'].map(path => ({ path, mimeType: 'image/png' }))
+            const textOnly = kind === 'text-after-image'
+            const session = createSessionWithBatches([['original', textOnly ? { imageAttachments: images } : {}]], null, false)
+            let release!: () => void
+            harness.promptBlocker = new Promise<void>(resolve => { release = resolve })
+            const done = new DshRemoteLauncher(session as never).launch()
+            try {
+                await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+                const rpc = session.client.rpcHandlerManager.registerHandler.mock.calls
+                    .find(c => c[0] === RPC_METHODS.SteerQueuedMessage)![1]
+                const backend = harness.backend!
+                const text = kind === 'images-only' ? '' : 'correction'
+                if (kind === 'partial') backend.supportsDshImageSteering.mockReturnValue(true)
+                if (kind === 'partial') harness.supportsImages = false
+                session.queue.push(text, textOnly ? {} : { imageAttachments: images,
+                    ...(kind === 'changed-effort' ? { modelReasoningEffort: 'high' } : {}) }, 'row')
+                const accepted = ['caption', 'images-only', 'text-after-image'].includes(kind)
+                expect(await rpc({ localId: 'row' })).toMatchObject({ steered: accepted })
+                if (accepted) {
+                    expect(backend.sendExtensionRequest).toHaveBeenCalledWith('_hapi/steer', {
+                        sessionId: 'dsh-session-1', localId: 'row', text,
+                        ...(!textOnly ? { modelId: FLASH, images: images.map(({ path, mimeType }) =>
+                            ({ type: 'image', data: 'b64:' + path, mimeType })) } : {})
+                    }, { timeoutMs: 5000 })
+                    expect(session.client.emitMessagesConsumed).toHaveBeenCalledTimes(1)
+                } else {
+                    expect(backend.sendExtensionRequest).not.toHaveBeenCalled()
+                    expect(session.queue.size()).toBe(1)
+                }
+            } finally {
+                session.queue.close()
+                release()
+                await done
+            }
+        })
 
     it.each(['continue', 'exit'] as const)('keeps queued model selection across Stop teardown before %s', async action => {
         harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
@@ -454,6 +567,26 @@ describe('DshRemoteLauncher', () => {
         }
     })
 
+    it.each(['kill', 'switch'])('keeps idle %s cleanup silent after a completed turn', async action => {
+        const session = createSessionWithBatches([['done', {}]], null, false)
+        const launcher = new DshRemoteLauncher(session as never)
+        const done = launcher.launch()
+        try {
+            await vi.waitFor(() => expect(session.sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' }))
+            if (action === 'kill') {
+                await launcher.kill()
+            } else {
+                const call = session.client.rpcHandlerManager.registerHandler.mock.calls.find(c => c[0] === RPC_METHODS.Switch)
+                await (call![1] as () => Promise<void>)()
+            }
+            expect(harness.cancelAll).toHaveBeenCalledWith('User aborted')
+            expect(session.sendSessionEvent).not.toHaveBeenCalledWith({ type: 'message', message: 'Session aborted' })
+        } finally {
+            session.queue.close()
+            await done
+        }
+    })
+
     it('does not dispatch queued input when process cleanup kills the launcher', async () => {
         harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
         const session = createSessionWithBatches([['first', {}]], null, false)
@@ -472,6 +605,7 @@ describe('DshRemoteLauncher', () => {
             session.queue.close()
             harness.backend!.cancelPrompt.mockImplementation(async () => { release() })
             await launcher.kill()
+            expect(session.sendSessionEvent).toHaveBeenCalledWith({ type: 'message', message: 'Session aborted' })
             await new Promise<void>(resolve => { setImmediate(resolve) })
             expect(harness.prompts).toHaveLength(1)
             expect(harness.setConfigOptionCalls).toEqual([])
@@ -533,6 +667,71 @@ describe('DshRemoteLauncher', () => {
         expect(harness.backend?.disconnect).toHaveBeenCalled()
     })
 
+    it.each(['apply', 'cancel', 'unsupported', 'rollback', 'resume-fails', 'native-refusal'] as const)(
+        'changes sandbox only after the busy throwaway DSH chat drains (%s)', async scenario => {
+            harness.supportsResume = scenario !== 'unsupported'
+            const session = createSessionWithBatches([['working', {}]], null, false)
+            let release!: () => void
+            harness.promptBlocker = new Promise<void>(resolve => { release = resolve })
+            const done = new DshRemoteLauncher(session as never).launch()
+            const status = () => session.client.updateAgentState.mock.results.at(-1)?.value.dshPermissions
+            try {
+                await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+                const rpc = session.client.rpcHandlerManager.registerHandler.mock.calls
+                    .find(c => c[0] === RPC_METHODS.SetDshPermissions)![1]
+                const first = harness.backend!
+                if (scenario === 'apply') first.canRestartDshWorker.mockReturnValue(false)
+                const revision = status().revision
+                await expect(rpc({ revision, policy: { mode: 'yolo' } })).rejects.toThrow()
+                await rpc({ revision, policy: { mode: 'yolo' }, confirmFullAccess: true })
+                expect(status().phase).toBe('waiting')
+                expect(status().current.mode).toBe('default')
+                await expect(rpc({ revision, policy: null })).rejects.toThrow('Refresh')
+                expect(first.disconnect).not.toHaveBeenCalled()
+                expect(first.cancelPrompt).not.toHaveBeenCalled()
+                if (scenario === 'cancel') await rpc({ revision: status().revision, policy: null })
+                if (scenario === 'rollback') harness.initializeErrorQueue.push(new Error('failed'))
+                if (scenario === 'native-refusal') harness.rejectPreset = true
+                if (scenario === 'resume-fails') harness.resumeError = new Error('missing native id')
+                session.queue.push('queued before idle', {})
+                release()
+                await vi.waitFor(() => expect(harness.prompts).toHaveLength(2))
+                expect(first.prompt).toHaveBeenCalledTimes(2)
+                if (scenario === 'apply') {
+                    expect(status().phase).toBe('waiting')
+                    expect(first.disconnect).not.toHaveBeenCalled()
+                    first.canRestartDshWorker.mockReturnValue(true)
+                }
+                await vi.waitFor(() => expect(status().phase).toBe(
+                    scenario === 'apply' || scenario === 'cancel' ? 'ready' : 'failed'), { timeout: 3500 })
+                expect(harness.newSessionCalls).toHaveLength(1)
+                expect(first.cancelPrompt).not.toHaveBeenCalled()
+                if (scenario === 'apply') {
+                    expect(status().current.mode).toBe('yolo')
+                    expect(harness.createCalls[1].opts?.permissionMode).toBe('yolo')
+                    expect(harness.resumeCalls[0]).toMatchObject({ sessionId: 'dsh-session-1' })
+                    expect(session.applyDshMode).toHaveBeenCalledWith('yolo')
+                    expect(harness.backend!.sendExtensionRequest).toHaveBeenCalledWith('_hapi/permission',
+                        { sessionId: 'dsh-session-1', preset: 'danger-full-access' }, { timeoutMs: 10000 })
+                    // An idle worker wakes without a dummy prompt.
+                    expect(first.disconnect).toHaveBeenCalledTimes(1)
+                    await rpc({ revision: status().revision, policy: { mode: 'read-only' } })
+                    await vi.waitFor(() => expect(status().current.mode).toBe('read-only'))
+                    expect(harness.createCalls[2].opts?.permissionMode).toBe('read-only')
+                    expect(harness.prompts).toHaveLength(2)
+                } else {
+                    expect(status().current.mode).toBe('default')
+                    expect(session.applyDshMode).not.toHaveBeenCalled()
+                    if (scenario === 'cancel' || scenario === 'unsupported') expect(first.disconnect).not.toHaveBeenCalled()
+                    else expect(harness.createCalls[2].opts?.permissionMode).toBe('default')
+                }
+            } finally {
+                release()
+                session.queue.close()
+                await done
+            }
+        })
+
     it('wires the session permission mode into the ACP permission bridge', async () => {
         // The bridge must consult the live session mode on every permission
         // request — without this wiring, yolo cannot auto-approve and every
@@ -555,6 +754,27 @@ describe('DshRemoteLauncher', () => {
         session.getPermissionMode = () => 'yolo'
 
         expect(harness.permissionGetMode?.()).toBe('yolo')
+    })
+
+    it('keeps permanent grants manual in Safe Yolo even if ACP offers no one-shot option', async () => {
+        const session = createSessionWithMode()
+        await new DshRemoteLauncher(session as never).launch()
+        session.getPermissionMode = () => 'safe-yolo'
+        const request: PermissionRequest = {
+            id: 'test', sessionId: 'dsh', toolCallId: 'call', title: 'Bash',
+            options: [{ optionId: 'always', kind: 'allow_always', name: 'Always' }]
+        }
+        expect(harness.requiresUser?.(request)).toBe(true)
+        request.options.push({ optionId: 'once', kind: 'allow_once', name: 'Once' })
+        expect(harness.requiresUser?.(request)).toBe(true)
+    })
+
+    it('advertises stock DSH as unable to separate ordinary tool requests from sandbox exceptions', async () => {
+        harness.taggedExceptions = false
+        const session = createSessionWithMode()
+        await new DshRemoteLauncher(session as never, { permissionMode: 'safe-yolo' }).launch()
+        expect(session.client.updateAgentState.mock.results.some(result =>
+            result.value?.dshPermissions?.sandboxExceptionsTagged === false)).toBe(true)
     })
 
     it('reports an unset permission mode to the bridge (card escalation)', async () => {

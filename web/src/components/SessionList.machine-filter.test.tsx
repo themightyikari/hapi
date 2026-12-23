@@ -164,6 +164,25 @@ describe('SessionList machine filter', () => {
         expect(screen.getByText('CPU 12% · RAM 88%')).toBeTruthy()
     })
 
+    it('opens the monitor, distinguishes stale samples and changes the activity window', () => {
+        renderSessionList([], {
+            'machine-1': makeMachine({
+                id: 'machine-1', active: true,
+                health: { collectedAt: 800000, cpuPercent: 24, memoryPercent: 62,
+                    memoryTotalBytes: 8 * 1024 ** 3, memoryUsedBytes: 5 * 1024 ** 3,
+                    recentUsage: [{ at: 300000, cpu: 75 }, { at: 800000, cpu: 24, ram: 62 }] }
+            })
+        })
+        fireEvent.click(screen.getByTitle('System monitor'))
+        const dialog = within(screen.getByRole('dialog', { name: 'System monitor' }))
+        expect(dialog.getByText(/Last known/)).toBeTruthy()
+        expect(dialog.getByText('3 GiB')).toBeTruthy()
+        expect(dialog.getByText('Samples 1')).toBeTruthy()
+        fireEvent.click(dialog.getByRole('button', { name: '15 min' }))
+        expect(dialog.getByText('Samples 2')).toBeTruthy()
+        expect(dialog.getByText('75%')).toBeTruthy()
+    })
+
     it('shows the summary row for a sole machine with no visible sessions', () => {
         // Fresh install / "active only" filtering: zero session groups, but the
         // sole machine is online and its health must stay visible.

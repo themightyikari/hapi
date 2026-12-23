@@ -4,7 +4,7 @@ import type { SessionMetadataSummary } from '@/types/api'
 import type { ChatToolCall, ToolPermission } from '@/chat/types'
 import { usePlatform } from '@/hooks/usePlatform'
 import { Spinner } from '@/components/Spinner'
-import { getPermissionReplyStyle } from '@hapi/protocol'
+import { getPermissionReplyStyle, isDshSandboxException } from '@hapi/protocol'
 import { getInputStringAny } from '@/lib/toolInputUtils'
 import { useTranslation } from '@/lib/use-translation'
 import { isAsyncRequestUserInput } from '@/components/ToolCard/requestUserInput'
@@ -147,7 +147,8 @@ export function PermissionFooter(props: {
         || toolName === 'MultiEdit'
         || toolName === 'Write'
         || toolName === 'NotebookEdit'
-    const hideAllowForSession = toolName === 'Edit'
+    const sandboxException = props.metadata?.flavor === 'dsh' && isDshSandboxException(props.tool.input, toolName)
+    const hideAllowForSession = sandboxException || toolName === 'Edit'
         || toolName === 'MultiEdit'
         || toolName === 'Write'
         || toolName === 'NotebookEdit'
@@ -243,13 +244,13 @@ export function PermissionFooter(props: {
                             disabled={props.disabled || loading !== null || loadingForSession}
                             onClick={() => approveDecision('approved')}
                         />
-                        <PermissionRowButton
+                        {!sandboxException && <PermissionRowButton
                             label={t('tool.yesForSession')}
                             tone="muted"
                             loading={loadingForSession}
                             disabled={props.disabled || loading !== null || loadingForSession}
                             onClick={() => approveDecision('approved_for_session')}
-                        />
+                        />}
                         <PermissionRowButton
                             label={t('tool.abortLabel')}
                             tone="deny"

@@ -7,6 +7,7 @@ import { ReactQueryDevtools } from '@tanstack/react-query-devtools'
 import { RouterProvider, createMemoryHistory } from '@tanstack/react-router'
 import './index.css'
 import { initializeFontScale } from '@/hooks/useFontScale'
+import { initializeReading } from '@/hooks/useReading'
 import { getTelegramWebApp, isTelegramEnvironment, loadTelegramSdk } from './hooks/useTelegram'
 import { queryClient } from './lib/query-client'
 import { createAppRouter } from './router'
@@ -38,6 +39,7 @@ function getInitialPath(): string {
 async function bootstrap() {
     installScrollRestorationGuard()
     initializeFontScale()
+    initializeReading()
 
     // Only load Telegram SDK in Telegram environment (with 3s timeout)
     const isTelegram = isTelegramEnvironment()

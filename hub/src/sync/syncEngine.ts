@@ -25,6 +25,7 @@ import type { Server } from 'socket.io'
 import { createHash, randomUUID } from 'node:crypto'
 import type { BranchConversationRequest, BranchConversationResponse } from '@hapi/protocol/apiTypes'
 import { branchSessionId, buildBranchPrompt } from './branchTranscript'
+import { NativeHandoff } from './nativeHandoff'
 import type { Store, CancelQueuedMessageResult } from '../store'
 import type { StoredMessage } from '../store/types'
 import type {
@@ -243,6 +244,7 @@ function sessionWork(session: Session): { blocked: boolean; background: boolean 
 }
 
 export class SyncEngine {
+    readonly nativeHandoff?: NativeHandoff
     private readonly archiveRequests = new Map<string, Promise<void>>()
     // KillSession's beforeKill drain completes before the CLI's async cleanup
     // closes the session socket, so a runner prepare-stop that loses that race
@@ -414,6 +416,23 @@ export class SyncEngine {
         this.rpcGateway = new RpcGateway(io, rpcRegistry)
         this.sessionCache.closeTurnsLeftOpen()
         this.reloadAll()
+        if (process.env.HAPI_NATIVE_HANDOFF === '1') {
+            this.nativeHandoff = new NativeHandoff(store.nativeCheckpoints(), {
+                session: (id, ns) => this.getSessionByNamespace(id, ns),
+                machine: id => this.getMachine(id),
+                blocked: id => this.historyActionsInFlight.has(id) || this.resumeTails.has(id)
+                    || this.reopenTails.has(id) || this.listSessionJobs(id).some(job => job.status === 'running')
+                    || this.archiveRequests.has(id)
+                    || store.messages.getUninvokedLocalMessages(id, { deliverableOnly: true }).length > 0,
+                probe: (id, params) => this.rpcGateway.nativeProbe(id, params),
+                release: (id, target) => this.rpcGateway.nativeRelease(id, target),
+                inactive: id => this.waitForSessionInactive(id),
+                resume: async (id, ns) => {
+                    const result = await this.reopenSessionUnlocked(id, ns)
+                    return result.type === 'success' && result.sessionId === id
+                }
+            })
+        }
         this.inactivityTimer = setInterval(() => this.expireInactive(), 5_000)
         // Hub start: undelivered opt-in wakes survive process restart as eligible
         // SQLite rows — requeue after caches are warm.
@@ -428,6 +447,7 @@ export class SyncEngine {
     }
 
     stop(): void {
+        this.nativeHandoff?.stop()
         this.receiptService?.dispose()
         this.automaticTitleSuggestionService.stop()
         this.titleTurnCompletedIds.clear()
@@ -2203,6 +2223,7 @@ export class SyncEngine {
             deliveryMode?: MessageDeliveryMode | 'default'
         }
     ): Promise<void> {
+        if (this.nativeHandoff?.holds(sessionId)) throw new Error('Bring this chat back to HAPI first.')
         if (this.historyActionsInFlight.has(sessionId) || this.openCodeRewindPending(sessionId)) {
             throw new Error('Conversation history action already in progress')
         }
@@ -2210,6 +2231,7 @@ export class SyncEngine {
             this.automaticTitleSuggestionService.onTurnStarted(sessionId)
         }
         const steer = await this.followUpSteers(sessionId, payload)
+        if (this.nativeHandoff?.holds(sessionId)) throw new Error('Bring this chat back to HAPI first.')
         const { actualSessionId, createdAt: activeTurnStartedAt, inserted } = await this.messageService.sendMessage(sessionId, {
             ...payload,
             deliveryMode: steer || payload.deliveryMode === 'default' ? 'queue' : payload.deliveryMode
@@ -2304,7 +2326,7 @@ export class SyncEngine {
 
     /**
      * Ask the CLI to deliver one waiting-queue message into the active turn
-     * (native steer). Supported for Claude, Pi, Codex, OpenCode, Antigravity,
+     * (native steer). Supported for Claude, Pi, Codex, DSH, OpenCode, Antigravity,
      * and Cursor ACP sessions; the CLI's handler is registered per flavor. Legacy
      * stream-json Cursor sessions and other flavors are rejected by the
      * capability gate.
@@ -2324,7 +2346,7 @@ export class SyncEngine {
             // the transport, a few seconds after spawn.
             const error = session.metadata?.flavor === 'agy'
                 ? 'Antigravity is not running on agy acp (yet); Steer is not available'
-                : 'Steering is only supported for Claude, Pi, Codex, OpenCode, Antigravity, and Cursor ACP sessions'
+                : 'Steering is only supported for Claude, Pi, Codex, DSH, OpenCode, Antigravity, and Cursor ACP sessions'
             return { status: 'failed', error, localId: null }
         }
         if (session.agentState?.controlledByUser === true && !session.metadata?.capabilities?.concurrentClients) {
@@ -2925,6 +2947,7 @@ export class SyncEngine {
         reopenForDeepSeek = false,
         searchableHistory = false
     ): Promise<{ type: 'success'; sessionId: string } | { type: 'error'; message: string; code?: ForkBoundaryErrorCode }> {
+        if (this.nativeHandoff?.holds(sessionId)) return { type: 'error', message: 'Bring this chat back to HAPI before forking.' }
         const candidate = this.sessionCache.getSessionByNamespace(sessionId, namespace)
         if (candidate?.metadata?.codexResumePending) {
             return { type: 'error', message: 'Codex resume startup is unconfirmed; retry resume or archive to confirm its process stopped before forking' }
@@ -3246,8 +3269,24 @@ export class SyncEngine {
             'low', false, 'simple', undefined, undefined, undefined, 'read-only', undefined,
             undefined, undefined, undefined, 'remote', undefined, id)
         if (spawn.type === 'error') {
-            const failure = this.sessionCache.getSessionByNamespace(id, namespace)?.metadata?.deepSeekProgress
-            if (spawn.childStarted === false) await this.sessionCache.deleteSession(id)
+            // A worker can start, then fail during archive construction before
+            // creating a native thread. Never discard an ambiguous native start.
+            let row = this.sessionCache.refreshSession(id)
+            const failure = row?.metadata?.deepSeekProgress
+            if (archive && failure?.archiveBuildFailed && failure.phase === 'failed') {
+                for (let i = 0; i < 30 && row?.active; i++) {
+                    await new Promise(resolve => setTimeout(resolve, 100))
+                    row = this.sessionCache.refreshSession(id)
+                }
+            }
+            if (row?.namespace === namespace && !row.active && !row.metadata?.codexSessionId
+                && row.metadata?.forkedFrom === source.id && row.metadata.machineId === meta.machineId
+                && (spawn.childStarted === false || (archive && row.metadata.deepSeekArchive
+                    && row.metadata.deepSeekProgress?.phase === 'failed' && row.metadata.deepSeekProgress.archiveBuildFailed))
+                && !this.store.messages.getAllMessages(id).length && !this.store.scratchlist.list(id).length
+                && !this.store.sessionJobs.getPrimaryRunning(id)) {
+                await this.sessionCache.deleteSession(id)
+            }
             throw new Error(failure?.phase === 'failed' && failure.error ? failure.error : spawn.message)
         }
         const child = this.sessionCache.refreshSession(id)
@@ -4101,6 +4140,7 @@ export class SyncEngine {
     }
 
     async archiveSession(sessionId: string): Promise<void> {
+        if (this.nativeHandoff?.holds(sessionId)) throw new Error('Bring this chat back to HAPI first.')
         if (this.openCodeRewindPending(sessionId)) throw new Error('OpenCode rewind requires reconciliation')
         const existing = this.archiveRequests.get(sessionId)
         if (existing) return existing
@@ -4589,6 +4629,7 @@ export class SyncEngine {
     }
 
     async deleteSession(sessionId: string): Promise<void> {
+        if (this.nativeHandoff?.holds(sessionId)) throw new Error('Bring this chat back to HAPI first.')
         this.assertSessionDeletable(sessionId)
         await this.sessionCache.deleteSession(sessionId)
         this.titleTurnCompletedIds.delete(sessionId)
@@ -5697,6 +5738,7 @@ export class SyncEngine {
     }
 
     async resumeSession(sessionId: string, namespace: string, opts?: { permissionMode?: PermissionMode }): Promise<ResumeSessionResult> {
+        if (this.nativeHandoff?.holds(sessionId)) return { type: 'error', code: 'resume_unavailable', message: 'Bring this chat back to HAPI first.' }
         if (this.archivedForkPending(sessionId, namespace)) {
             return { type: 'error', message: 'Archived fork is in progress; retry the fork before reopening', code: 'resume_failed' }
         }
@@ -6208,6 +6250,7 @@ export class SyncEngine {
      * needed to resume is missing.
      */
     async reopenSession(sessionId: string, namespace: string): Promise<ReopenSessionResult> {
+        if (this.nativeHandoff?.holds(sessionId)) return { type: 'error', code: 'resume_unavailable', message: 'Bring this chat back to HAPI first.' }
         if (this.archivedForkPending(sessionId, namespace)) {
             return { type: 'error', message: 'Archived fork is in progress; retry the fork before reopening', code: 'resume_failed' }
         }
@@ -7204,6 +7247,10 @@ export class SyncEngine {
             () => this.rpcGateway.listDshModelsForMachine(machineId),
             SyncEngine.modelListCacheable
         ) as RpcListDshModelsResponse
+    }
+
+    async setDshPermissions(sessionId: string, change: import('@hapi/protocol').DshPermissionChange) {
+        return await this.rpcGateway.setDshPermissions(sessionId, change)
     }
 
     async listDshModelsForSession(sessionId: string): Promise<RpcListDshModelsResponse> {

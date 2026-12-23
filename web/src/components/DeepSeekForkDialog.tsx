@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { DeepSeekForkProgress } from '@hapi/protocol/apiTypes'
 import type { ApiClient } from '@/api/client'
+import { StoragePlan, useForkStorage } from './StoragePlan'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 
 const stages = {
@@ -79,6 +80,9 @@ export function DeepSeekForkDialog({ api, source, direct, disabled, close, openC
 }) {
     const [progress, setProgress] = useState<DeepSeekForkProgress | null>(null)
     const pending = api.pendingDeepSeek?.(source.id)
+    const measurement = useForkStorage(api, source.id, !!pending || !!progress)
+    const storage = measurement.data
+    const low = storage?.availableBytes != null && storage.availableBytes <= storage.sourceBytes
     const [archive, setArchive] = useState(pending?.archive ?? false)
     const [minimized, setMinimized] = useState(false)
     const [failure, setFailure] = useState<string>()
@@ -100,14 +104,20 @@ export function DeepSeekForkDialog({ api, source, direct, disabled, close, openC
             : (source.reopen ? 'HAPI will reopen the original and leave it open. '
             : direct ? 'Your original stays open. ' : 'Your original stays open. The copy starts in read-only mode. ')
             + 'The copy shares project files. Sending it a message sends the conversation and tool context to your Spark.')}
-        optionsContent={archiveAvailable && !pending && <label className="mt-3 flex cursor-pointer items-start gap-3 rounded-xl border border-[var(--app-border)] p-3">
-            <input type="checkbox" className="mt-1 h-4 w-4 shrink-0 accent-blue-500" checked={archive} onChange={e => setArchive(e.target.checked)} />
-            <span className="text-sm font-medium">Searchable archive<span className="block text-xs font-normal text-[var(--app-hint)]">For long, compacted or interrupted chats</span></span>
-        </label>}
+        optionsContent={!pending && <div className="tx-fork">
+            <button type="button" aria-pressed={!archive} onClick={() => setArchive(false)}>
+                <b>Live fork</b><span>Continue a new Codex thread with DeepSeek. Turn IDs are checked. Long or compacted context may exceed the model limit.</span>
+            </button>
+            {archiveAvailable && <button type="button" role="checkbox" aria-checked={archive} onClick={() => setArchive(!archive)}>
+                <b>Searchable archive</b><span>Read-only start. Older material is retrieved on demand. Images stay in the snapshot.</span>
+            </button>}
+            <StoragePlan mode={archive ? 'archive' : 'live'} size={storage?.sourceBytes} free={storage?.availableBytes} loading={measurement.isFetching}/>
+            <p>Both copies share project files. New messages stay on the fork and never merge into the original thread.</p>
+        </div>}
         confirmLabel={pending ? 'View progress' : archive ? 'Create archive copy' : source.reopen ? 'Reopen and fork' : 'Create fork'}
         confirmingLabel="Forking…"
         pendingContent={progress && <ForkMeter progress={progress} started={started.current} />}
-        isPending={!!progress} isConfirmDisabled={disabled && !pending}
+        isPending={!!progress} isConfirmDisabled={!pending && (disabled || measurement.isFetching || low)}
         onClose={() => {
             if (!started.current) return close()
             wasMinimized.current = true

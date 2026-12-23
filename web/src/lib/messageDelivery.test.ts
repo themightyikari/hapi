@@ -53,6 +53,14 @@ describe('resolveMessageDeliveryMode', () => {
         expect(resolveMessageDeliveryMode(input)).toBe('queue')
     })
 
+    it.each(['claude', 'codex', 'dsh'])('requests explicit steering for live %s text only', (agentFlavor) => {
+        const input = { ...base, agentFlavor, intent: 'steer' as const }
+        expect(resolveMessageDeliveryMode(input)).toBe('steer')
+        expect(resolveMessageDeliveryMode({ ...input, isSessionThinking: false })).toBe('queue')
+        expect(resolveMessageDeliveryMode({ ...input, scheduledAt: 100 })).toBe('queue')
+        expect(resolveMessageDeliveryMode({ ...input, routesToScratchlist: true })).toBe('queue')
+    })
+
     it('keeps the retry-restore contract: a failed steer retry restores as queue', () => {
         const ref = { current: getRestoredComposerSendIntent('steer') }
         const retryIntent = consumeComposerSendIntent(ref)

@@ -4,10 +4,10 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import * as codexExecutable from '@/codex/utils/codexExecutable'
 import { executableCandidates, getAgentLaunchCommand, resolveExecutable } from './agentLaunchCommand'
-import { getAgentAvailability } from './agentAvailability'
+import { getAgentAvailability, getAgentAvailabilityResponse } from './agentAvailability'
 
 async function makeExecutable(directory: string, name: string): Promise<string> {
-    const path = join(directory, name)
+    const path = join(directory, process.platform === 'win32' ? name + '.EXE' : name)
     await writeFile(path, '#!/bin/sh\nexit 0\n')
     await chmod(path, 0o755)
     return path
@@ -29,7 +29,7 @@ describe('agent executable resolution', () => {
     it('uses PATHEXT when resolving Windows commands', () => {
         expect(executableCandidates('agent', {
             platform: 'win32',
-            pathValue: 'C:\\Tools;D:\\Bin',
+            pathValue: '"C:\\Tools";D:\\Bin',
             pathExt: '.EXE;.CMD',
         })).toEqual([
             'C:\\Tools\\agent.EXE',
@@ -39,13 +39,40 @@ describe('agent executable resolution', () => {
         ])
     })
 
+    it.each(['linux', 'darwin'] as const)('resolves only the supplied %s PATH', platform => {
+        expect(executableCandidates('dsh', { platform, pathValue: '/bin:/opt/homebrew/bin' }))
+            .toEqual(['/bin/dsh', '/opt/homebrew/bin/dsh'])
+    })
+
+    it('reports installations separately per runner without starting any agent', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'hapi-agent-path-'))
+        const env = {
+            PATH: directory,
+            HAPI_CLAUDE_PATH: await makeExecutable(directory, 'claude'),
+            HAPI_CODEX_APP_SERVER_BIN: await makeExecutable(directory, 'codex'),
+        }
+        const installed = () => getAgentAvailabilityResponse(env).agents
+            .filter(entry => entry.available).map(entry => entry.agent).sort()
+        expect(installed()).toEqual(['claude', 'codex'])
+        await makeExecutable(directory, 'dsh')
+        expect(installed()).toEqual(['claude', 'codex', 'dsh'])
+    })
+
+    it.runIf(process.platform === 'win32')('rejects stale shell-only Codex and Claude shims', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'hapi-agent-path-'))
+        const shim = join(directory, 'absent.cmd')
+        await writeFile(shim, 'exit 1')
+        expect(getAgentAvailability('codex', { PATH: directory, HAPI_CODEX_APP_SERVER_BIN: shim }).available).toBe(false)
+        expect(getAgentAvailability('claude', { PATH: directory, HAPI_CLAUDE_PATH: shim }).available).toBe(false)
+    })
+
     it('reports missing executables without invoking them', () => {
         expect(getAgentAvailability('grok', { PATH: '' })).toEqual({
             agent: 'grok',
             available: false,
             reason: 'not_found',
         })
-        expect(getAgentAvailability('claude', { PATH: '' })).toEqual({
+        expect(getAgentAvailability('claude', { PATH: '', HAPI_CLAUDE_PATH: '/missing/claude' })).toEqual({
             agent: 'claude',
             available: false,
             reason: 'not_found',
@@ -122,6 +149,10 @@ describe('agent executable resolution', () => {
         await writeFile(appCommand, '#!/bin/sh\n')
         await chmod(appCommand, 0o755)
 
-        expect(resolveExecutable(appCommand, { pathValue: '' })).toBe(appCommand)
+        expect(resolveExecutable('/Applications/Codex.app/Contents/Resources/codex', {
+            platform: 'darwin', pathValue: '',
+            isExecutable: path => path === '/Applications/Codex.app/Contents/Resources/codex'
+        })).toBe('/Applications/Codex.app/Contents/Resources/codex')
+        if (process.platform !== 'win32') expect(resolveExecutable(appCommand, { pathValue: '' })).toBe(appCommand)
     })
 })

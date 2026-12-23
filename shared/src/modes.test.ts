@@ -106,7 +106,7 @@ describe('isSteeringSupportedForSession', () => {
 })
 
 describe('hasActiveSteeringTurn', () => {
-    it.each(['claude', 'codex', 'cursor', 'opencode'])('uses steeringActive rather than thinking for %s', (flavor) => {
+    it.each(['claude', 'codex', 'cursor', 'opencode', 'dsh'])('uses steeringActive rather than thinking for %s', (flavor) => {
         expect(hasActiveSteeringTurn({ metadata: { flavor }, thinking: false,
             agentState: { steeringActive: true } })).toBe(true)
         expect(hasActiveSteeringTurn({ metadata: { flavor }, thinking: true,

@@ -46,6 +46,19 @@ function setup() {
 beforeEach(async () => { home = await mkdtemp(join(tmpdir(), 'hapi-account-sync-')); });
 afterEach(async () => { monitors.splice(0).forEach(m => m.stop()); vi.useRealTimers(); await rm(home, { recursive: true, force: true }); });
 
+it('checks native release without reading an account and requires a loaded idle thread and empty queue', async () => {
+    const s = setup();
+    const idle = (id = 'new-test-chat') => CodexAccountSync.allIdle({ request: s.request as never }, id);
+    expect(await idle()).toBe(true);
+    expect(await idle('missing')).toBe(false);
+    s.busy();
+    expect(await idle()).toBe(false);
+    s.idle();
+    s.queue(true);
+    expect(await idle()).toBe(false);
+    expect(s.request.mock.calls.every(([method]) => method.startsWith('thread/'))).toBe(true);
+});
+
 describe('saved Codex identity', () => {
     it('returns only identity, ignoring token rotation and never exposing credentials', async () => {
         await save(); const first = await savedCodexIdentity(home);

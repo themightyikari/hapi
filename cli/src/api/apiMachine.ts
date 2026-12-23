@@ -80,6 +80,7 @@ import { registerLocalSessionSource } from '../modules/common/localSessions/regi
 import { codexLocalSessionSource } from '../modules/common/localSessions/sources/codex'
 import { piLocalSessionSource } from '../modules/common/localSessions/sources/pi'
 import { opencodeLocalSessionSource } from '../modules/common/localSessions/sources/opencode'
+import { dshLocalSessionSource } from '../modules/common/localSessions/sources/dsh'
 import { claudeLocalSessionSource } from '../modules/common/localSessions/sources/claude'
 import { cursorLocalSessionSource } from '../modules/common/localSessions/sources/cursor'
 import { buildSocketIoExtraHeaderOptions } from './hubExtraHeaders'
@@ -221,6 +222,18 @@ export class ApiMachineClient {
         setAgyCatalogChangeListener(() => {
             this.socket.emit('machine-agy-models-changed', { machineId: this.machine.id })
         })
+
+        if (process.env.HAPI_NATIVE_HANDOFF === '1') {
+            this.rpcHandlerManager.registerHandler(RPC_METHODS.NativeProbe, async raw => {
+                const { nativeProbe, inspectCodexStorage } = await import('@/agent/nativeHandoff')
+                if ((raw as { action?: string } | null)?.action === 'storage') {
+                    return inspectCodexStorage(raw, this.machine.id, async directory =>
+                        this.pathPolicy.isWithinSpawnRoots(await this.pathPolicy.resolveForCheck(directory)))
+                }
+                return nativeProbe(raw, this.machine.id, async directory =>
+                    this.pathPolicy.isWithinSpawnRoots(await this.pathPolicy.resolveForCheck(directory)))
+            })
+        }
 
         this.rpcHandlerManager.registerHandler<unknown, AgentAvailabilityResponse>(
             RPC_METHODS.AgentAvailability,
@@ -559,6 +572,7 @@ export class ApiMachineClient {
             piLocalSessionSource,
             opencodeLocalSessionSource,
             claudeLocalSessionSource,
+            ...(process.env.HAPI_NATIVE_HANDOFF === '1' ? [dshLocalSessionSource] : []),
             cursorLocalSessionSource
         ]) {
             registerLocalSessionSource(source)

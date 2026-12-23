@@ -1,3 +1,4 @@
+import { markGap, gapFile, nativeGap, finishGap, hasGap } from './nativeGap';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -41,6 +42,7 @@ export function deepSeekHistory(thread: Record<string, unknown>): string[] {
 }
 
 export type RootHost = {
+    releaseNative?(root: SharedCodexRoot): Promise<boolean>;
     directory: string; generation: string; endpoint: string; token?: string;
     attached?: boolean;
     deepSeekFork?: boolean;
@@ -330,9 +332,19 @@ export class SharedCodexRoot {
         }
         this.acceptSettings(response); this.acceptSettings(this.host.settingsFor(threadId) ?? {});
         await this.captureLegacyTurns();
-        if (!this.host.attached) await this.projectHistory(this.projection, response.thread);
+        // On a return, verify the boundary via refresh before projecting any resumed items.
+        if (!this.host.attached && !(process.env.HAPI_NATIVE_HANDOFF === '1' &&
+            await hasGap(gapFile(this.host.directory, this.session.sessionId, threadId)))) {
+            await this.projectHistory(this.projection, response.thread);
+        }
         await this.refresh(); await this.refreshChildren(true);
+        if (this.replayedGap) {
+            if (!await this.session.flush({ timeoutMs: 10000 })) throw new Error('Could not confirm native history replay');
+            await finishGap(this.replayedGap);
+            this.replayedGap = undefined;
+        }
     }
+    private replayedGap?: string;
     /**
      * The pre-shared launcher stored its rows without stable replay ids, so
      * replaying those turns would insert them a second time (#2086). Record
@@ -497,6 +509,12 @@ export class SharedCodexRoot {
         if (thread.historyMode === 'paginated') {
             // 显式选择快速恢复时只回放最近一轮，原生上下文仍由 Codex 自己恢复。
             if (this.lazyHistory() && !fullHistory && threadId === this.threadId) {
+                if (process.env.HAPI_NATIVE_HANDOFF === '1') {
+                    const file = gapFile(this.host.directory, this.session.sessionId, threadId);
+                    const turns = await nativeGap(file, async cursor => record(await this.client.request('thread/turns/list',
+                        { threadId, cursor, sortDirection: 'desc', itemsView: 'full', limit: 8 })));
+                    if (turns) { this.replayedGap = file; return { ...thread, turns }; }
+                }
                 const page = record(await this.client.request('thread/turns/list', {
                     threadId, sortDirection: 'desc', itemsView: 'full', limit: 1
                 }));
@@ -513,6 +531,13 @@ export class SharedCodexRoot {
             } while (cursor);
             thread.turns = turns;
         } else thread = record(record(await this.client.request('thread/read', { threadId, includeTurns: true })).thread);
+        if (process.env.HAPI_NATIVE_HANDOFF === '1' && !fullHistory && threadId === this.threadId && !this.host.attached) {
+            const file = gapFile(this.host.directory, this.session.sessionId, threadId);
+            const verified = await nativeGap(file, async () => ({
+                data: Array.isArray(thread.turns) ? [...thread.turns].reverse() : []
+            }));
+            if (verified) this.replayedGap = file;
+        }
         return thread;
     }
     refresh(): Promise<void> {
@@ -703,6 +728,30 @@ export class SharedCodexRoot {
                 error: `Plan implementation was not confirmed: ${detail}. Check the mode, queue and conversation before retrying.` };
         } finally { this.submittingPlan = false; this.publishPlan(); }
     }
+    async checkpointNativeRelease(): Promise<void> {
+        const last = this.latestTurn;
+        if (!last?.id || !['completed', 'failed', 'interrupted'].includes(last.status)) throw new Error('Missing confirmed turn');
+        const threadId = this.threadId;
+        const revision = this.turnRevision;
+        const thread = record(record(await this.client.request('thread/read', { threadId, includeTurns: false })).thread);
+        if (thread.id !== threadId) throw new Error('Codex thread identity changed');
+        const paginated = thread.historyMode === 'paginated';
+        const turns = paginated
+            ? record(await this.client.request('thread/turns/list', { threadId, sortDirection: 'desc', itemsView: 'full', limit: 1 })).data
+            : record(record(await this.client.request('thread/read', { threadId, includeTurns: true })).thread).turns;
+        const tail = record(Array.isArray(turns) ? turns.at(paginated ? 0 : -1) : undefined);
+        if (revision !== this.turnRevision || this.latestTurn?.id !== last.id || tail.id !== last.id ||
+            tail.status !== last.status || !Array.isArray(tail.items)) {
+            throw new Error('Codex has not confirmed the latest HAPI turn. Wait and retry.');
+        }
+        await markGap(this.host.directory, this.session.sessionId, threadId, last.id, tail);
+    }
+    readyForNativeRelease(): boolean {
+        return !this.stopping && !this.closed && !this.reconnecting && !this.currentTurn && !this.submittingPlan
+            && this.client.isInitialized() && !this.queue.hasUnsettledInput()
+            && !Object.keys(this.session.getAgentStateSnapshot()?.requests ?? {}).length
+            && this.controls.size <= 1;
+    }
     private registerControls(): void {
         const rpc = { registerHandler: (method: string, handler: (raw: unknown) => Promise<unknown>) => {
             this.session.rpcHandlerManager.registerHandler(method, async (raw: unknown) => {
@@ -727,6 +776,14 @@ export class SharedCodexRoot {
             return { success: true, models };
         });
         rpc.registerHandler(RPC_METHODS.Switch, async () => { throw new Error('control_mode_not_applicable'); });
+        if (this.host.releaseNative && process.env.HAPI_NATIVE_HANDOFF === '1') {
+            rpc.registerHandler(RPC_METHODS.NativeRelease, async raw => {
+                const t = record(raw);
+                if (t.flavor !== 'codex' || t.nativeId !== this.threadId || t.pid !== process.pid
+                    || t.sessionId !== this.session.sessionId || !this.readyForNativeRelease()) return { accepted: false };
+                return { accepted: await this.host.releaseNative!(this) };
+            });
+        }
         rpc.registerHandler(RPC_METHODS.HandoffLocal, async () => { throw new Error('control_mode_not_applicable'); });
         rpc.registerHandler(RPC_METHODS.Abort, async () => {
             const turnId = this.currentTurn;

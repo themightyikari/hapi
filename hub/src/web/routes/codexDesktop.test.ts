@@ -142,13 +142,17 @@ describe('Codex Desktop import routes', () => {
                 codexSessionIds: [codexSessionId],
                 store,
                 namespace: 'default',
-                getSyncEngine: () => withLegacyCodexSessions(engine, () => [codexThreadFixture(codexSessionId, [ codexUserMessage('normal user message'), codexAgentMessage('normal assistant message', 'assistant-1') ])]),
+                getSyncEngine: () => withLegacyCodexSessions(engine, () => [{
+                    ...codexThreadFixture(codexSessionId, [codexUserMessage('normal user message'), codexAgentMessage('normal assistant message', 'assistant-1')]),
+                    importedTurnIds: ['completed-before-import']
+                }]),
             })
 
             expect(result.success).toBe(true)
             const session = store.sessions.getSessionsByNamespace('default')[0]
             expect(session).toBeDefined()
             expect(engine.getSession(session.id)?.metadata?.codexImportedAt).toEqual(expect.any(Number))
+            expect(engine.getSession(session.id)?.metadata?.codexLegacyTurns).toEqual({ [codexSessionId]: ['completed-before-import'] })
             expect(engine.getSession(session.id)?.hasConversationContent).toBe(true)
             const messages = store.messages.getAllMessages(session.id)
             expect(messages).toHaveLength(2)

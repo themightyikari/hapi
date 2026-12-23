@@ -104,6 +104,12 @@ function buildImportMetadata(options: {
         const importedAt = existing[source.importTimestampKey]
         metadata[source.importTimestampKey] = typeof importedAt === 'number' ? importedAt : Date.now()
     }
+    // File imports and the live app-server use different message IDs. Only
+    // skip turns represented in the imported rollout, never later native work.
+    if (source.flavor === 'codex' && transcript.importedTurnIds?.length && !existing.hostPid &&
+        (!existing.codexSessionId || existing.codexSessionId === transcript.id)) {
+        metadata.codexLegacyTurns = { [transcript.id]: transcript.importedTurnIds }
+    }
     // The primary native id follows the transcript only when the session does
     // not carry one yet: Codex fork provenance renames the primary id while
     // keeping the alias, and a re-sync must preserve it. A rotated Claude id
@@ -299,6 +305,34 @@ export function runLocalImportSync(options: {
                 const current = store.sessions.getSessionByNamespace(target.id, namespace)
                 if (!current) throw new Error('Imported HAPI session disappeared')
                 target = current
+            }
+            if (source.flavor === 'dsh') {
+                // Even a zero-delta import changes launch metadata. Include live
+                // sessions whose latest state has not yet reached the store.
+                const matches = collectImportCandidates(store, namespace, () => engine).filter(candidate =>
+                    candidate.metadata?.flavor === 'dsh' && candidate.metadata.machineId === machine.id
+                    && candidate.metadata.dshSessionId === transcript.id)
+                if (target?.active || matches.some(candidate => candidate.active)) {
+                    return {
+                        sessionId: transcript.id, appended: 0,
+                        error: { code: 'session_active', message: 'The HAPI DSH session is active' }
+                    }
+                }
+                if (matches.length !== (target ? 1 : 0) || (target && (
+                    matches[0].sessionId !== target.id || matches[0].metadata?.path !== transcript.cwd
+                    || storedMetadata(target).path !== transcript.cwd
+                ))) {
+                    return {
+                        sessionId: transcript.id, appended: 0,
+                        error: { code: 'transcript_diverged', message: 'Cannot identify a unique matching DSH project' }
+                    }
+                }
+                if (target && typeof storedMetadata(target).dshImportedAt !== 'number') {
+                    return {
+                        sessionId: transcript.id, hapiSessionId: target.id, appended: 0,
+                        error: { code: 'already_in_hapi', message: 'This DSH session already belongs to HAPI' }
+                    }
+                }
             }
 
             // --- match ----------------------------------------------------

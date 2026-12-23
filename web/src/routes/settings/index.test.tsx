@@ -178,7 +178,7 @@ vi.mock('@/hooks/useAppBadgePreference', () => ({
 vi.mock('@/hooks/useSessionHeaderMetadata', () => ({
     useSessionHeaderMetadata: () => ({
         preferences: {
-            showLabels: true,
+            showLabels: false,
             agent: true,
             project: true,
             model: true,
@@ -472,13 +472,14 @@ describe('responsive settings pages', () => {
         expect(screen.getByRole('radio', { name: 'OLED Black' })).toBeInTheDocument()
         fireEvent.click(screen.getByRole('radio', { name: 'Nord' }))
         expect(setColorTheme).toHaveBeenCalledWith('nord')
-        expect(screen.getByRole('radio', { name: '120%' })).toBeInTheDocument()
+        fireEvent.change(screen.getByRole('slider', { name: 'Interface size' }), { target: { value: '120' } })
+        expect(setFontScale).toHaveBeenCalledWith(1.2)
         expect(screen.getByRole('spinbutton', { name: 'Sessions Before Folding' })).toHaveValue(8)
         const appBadgeToggle = screen.getByRole('checkbox', { name: 'Taskbar unread badge' })
         expect(appBadgeToggle).not.toBeChecked()
         fireEvent.click(appBadgeToggle)
         expect(setAppBadgeEnabled).toHaveBeenCalledWith(true)
-        expect(screen.getByRole('checkbox', { name: 'Show field labels' })).toBeChecked()
+        expect(screen.getByRole('checkbox', { name: 'Show field labels' })).not.toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Project' })).toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Effort' })).toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Machine' })).toBeChecked()

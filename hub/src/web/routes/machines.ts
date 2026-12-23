@@ -359,6 +359,7 @@ export function createMachinesRoutes(
         const machineId = c.req.param('id')
         const machine = requireMachine(c, engine, machineId)
         if (machine instanceof Response) return machine
+        if (!machine.active) return c.json({ error: 'Runner is offline' }, 503)
         if (!machine.metadata?.capabilities?.includes(MACHINE_CAPABILITIES.AgentAvailability)) {
             return c.json({
                 error: 'This runner must be upgraded before creating sessions',

@@ -17,6 +17,7 @@ export const SETTINGS_STORAGE_KEYS: readonly string[] = [
     'hapi-color-theme',
     'hapi-theme-colors',
     'hapi-font-scale',
+    'hapi-reading',
     'hapi-terminal-font-size',
     'hapi-lang',
     'hapi-code-wrap',

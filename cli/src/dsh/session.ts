@@ -3,9 +3,11 @@ import { MessageQueue2 } from '@/utils/MessageQueue2'
 import { AgentSessionBase } from '@/agent/sessionBase'
 import type { Metadata, SessionModelReasoningEffort, SessionPermissionMode } from '@/api/types'
 import type { DshMode } from './types'
+import type { DshPermissions } from './permissions'
 
 /** Remote-only HAPI session wrapper for the DSH ACP server. */
 export class DshSession extends AgentSessionBase<DshMode> {
+    approvals?: DshPermissions
     readonly startedBy: 'runner' | 'terminal'
 
     constructor(opts: {
@@ -59,6 +61,21 @@ export class DshSession extends AgentSessionBase<DshMode> {
     setModel = (model: string | null): void => {
         this.model = model;
     };
+
+    setApprovalMode(mode: 'default' | 'safe-yolo'): void {
+        if (this.approvals) return this.approvals.setLegacy(mode)
+        // A launch-only preset also determines the sandbox on resume. Never
+        // replace that preset with a live approval preference.
+        if (this.permissionMode === 'read-only' || this.permissionMode === 'yolo') {
+            throw new Error('DSH sandbox presets cannot be changed during a session')
+        }
+        this.permissionMode = mode
+    }
+
+    applyDshMode(mode: 'default' | 'safe-yolo' | 'read-only' | 'yolo') {
+        this.permissionMode = mode
+        this.pushKeepAlive()
+    }
 
     /** Runtime/rollback updates for the reasoning-effort preference: writes
      * the inherited field so the keepalive runtime (which the hub picker

@@ -95,6 +95,18 @@ describe('resolveSessionHeaderMachineLabel', () => {
 })
 
 describe('SessionHeader', () => {
+    it.each(['codex', 'claude', 'dsh'] as const)('offers Reopen directly on inactive %s chats', async flavor => {
+        const session = baseSession({ active: false, metadata: { flavor, path: '/repo', host: 'Mac' } })
+        const api = {
+            getMachines: async () => ({ machines: [] }), getScratchlist: async () => ({ entries: [] }),
+            reopenSession: vi.fn().mockResolvedValue({ sessionId: session.id })
+        } as unknown as ApiClient
+        render(<QueryClientProvider client={new QueryClient()}><ToastProvider><I18nProvider>
+            <SessionHeader session={session} onBack={vi.fn()} api={api} canReopen />
+        </I18nProvider></ToastProvider></QueryClientProvider>)
+        fireEvent.click(screen.getByRole('button', { name: 'Reopen' }))
+        await waitFor(() => expect(api.reopenSession).toHaveBeenCalledWith(session.id))
+    })
     it.each([true, false])('offers one confirmed action for an older Codex worker (active=%s)', async active => {
         const api = {
             getMachines: vi.fn().mockResolvedValue({ machines: [{ id: 'mac', active: true,
@@ -334,6 +346,7 @@ describe('SessionHeader', () => {
     })
 
     it('shows Pi ordinary effort as effort metadata', () => {
+        localStorage.setItem('hapi-session-header-metadata', JSON.stringify({ showLabels: true }))
         renderHeader(baseSession({
             metadata: { flavor: 'pi', path: '/repo', host: 'machine' },
             modelReasoningEffort: null,
@@ -344,6 +357,7 @@ describe('SessionHeader', () => {
     })
 
     it('uses model reasoning effort for Codex and ordinary effort for Claude', () => {
+        localStorage.setItem('hapi-session-header-metadata', JSON.stringify({ showLabels: true }))
         const { rerender } = renderHeader(baseSession({
             modelReasoningEffort: 'xhigh',
             effort: 'max'
@@ -414,8 +428,8 @@ describe('SessionHeader', () => {
             }
         }))
 
-        expect(screen.getByTestId('session-header-project')).toHaveTextContent('project: coding/hapi')
-        expect(screen.getByText('worktree: fix/resume')).toBeInTheDocument()
+        expect(screen.getByTestId('session-header-project')).toHaveTextContent(/^coding\/hapi$/)
+        expect(screen.getByText('fix/resume')).toBeInTheDocument()
     })
 
     it('hides the project label when its display setting is disabled', () => {

@@ -8,8 +8,10 @@ import socket
 import threading
 import time
 import uuid
-from archive_context import LARGE_REQUEST, MAX_TEXT, fit_request, project, registered_archive, wire
-from reply_limits import WAIT_SECONDS, TIMEOUTS, capacity, publish, read_limit, thread_key
+from agent_tools import V1_HINT, V2_HINT, V2_WAIT_HINT, is_v2, prepare_agents, spawn_arguments, validate_v2_wait
+from archive_context import LARGE_REQUEST, MAX_TEXT, fit_request, project, registered_archive, text_parts, wire
+from lanes import Lanes
+from reply_limits import WAIT_SECONDS, TIMEOUTS, publish, read_limit, thread_key
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -50,6 +52,21 @@ def plain(content):
     return '\n'.join(p['text'] for p in content)
 
 
+# Detect a leaked tool block, never parse its contents into executable calls.
+_TOOL_BLOCK = re.compile(r'<[|｜]DSML[|｜]\s*(?:(?:function_|tool_)?calls\s*>|invoke\s+name\s*=)', re.I)
+
+
+def printed_call(text):
+    if isinstance(text, str):
+        start = fences = 0
+        for match in _TOOL_BLOCK.finditer(text):
+            fences += text.count('```', start, match.start())
+            start = match.end()
+            if not fences % 2 and not text.endswith('`', 0, match.start()):
+                return match
+    return None
+
+
 def translate(body):
     if body.get('model') != MODEL or body.get('previous_response_id'):
         raise ValueError('Expected explicit history and the designated model')
@@ -57,13 +74,25 @@ def translate(body):
     if body.get('instructions'):
         messages.append(dict(role='system', content=body['instructions']))
     pending = set()
+    reports = []
     for item in body['input']:
         kind = item.get('type', 'message')
         if kind == 'message':
             role = item['role']
             if role not in ('system', 'developer', 'user', 'assistant') or pending:
                 raise ValueError('Unsupported message order')
-            messages.append(dict(role='system' if role == 'developer' else role, content=plain(item['content'])))
+            text = plain(item['content'])
+            # Preserve the transcript on disk. Don't prime the model to imitate a failed call.
+            if role == 'assistant' and (leak := printed_call(text)):
+                text = text[:leak.start()] + '[Unexecuted tool markup omitted. No tool ran from that text.]'
+            messages.append(dict(role='system' if role == 'developer' else role, content=text))
+        elif kind == 'agent_message':
+            # Mailbox deliveries are data. Keep them out of the instruction roles
+            # and never split an outstanding tool call from its results.
+            report = dict(author=item.get('author'), recipient=item.get('recipient'),
+                          text=text_parts(item['content']))
+            (reports if pending else messages).append(dict(
+                role='assistant', content='[Agent report] ' + json.dumps(report, ensure_ascii=False)))
         elif kind == 'function_call':
             call = dict(id=item['call_id'], type='function',
                         function=dict(name=item['name'], arguments=item['arguments']))
@@ -75,6 +104,9 @@ def translate(body):
         elif kind == 'function_call_output' and item['call_id'] in pending:
             pending.remove(item['call_id'])
             messages.append(dict(role='tool', tool_call_id=item['call_id'], content=plain(item['output'])))
+            if not pending and reports:
+                messages.extend(reports)
+                reports.clear()
         elif kind == 'reasoning':
             # Provider-internal reasoning is not portable and must not be re-emitted as chat.
             continue
@@ -85,10 +117,10 @@ def translate(body):
     tools = [dict(type='function', function={k: t[k] for k in ('name', 'description', 'parameters') if k in t})
              for t in body.get('tools', []) if t.get('type') == 'function']
     return dict(model=MODEL, messages=messages, tools=tools, stream=False, max_tokens=32768,
-                reasoning_effort='low', parallel_tool_calls=False)
+                reasoning_effort='low', parallel_tool_calls=body.get('parallel_tool_calls') is True)
 
 
-def events(result, allowed, rid=None):
+def events(result, allowed, rid=None, routes=None):
     if not isinstance(result, dict) or not result.get('choices'):
         raise BridgeError('no_choice', 'DeepSeek returned no response choices.')
     choice = result['choices'][0]
@@ -97,9 +129,13 @@ def events(result, allowed, rid=None):
     if choice['finish_reason'] not in ('stop', 'tool_calls'):
         raise BridgeError('incomplete', 'DeepSeek returned an incomplete response. No partial command was run.')
     msg = choice['message']
+    if printed_call(msg.get('content')):
+        raise BridgeError('printed_call', 'DeepSeek printed tool markup. No tools from this response were run.')
     rid = rid or 'resp_' + uuid.uuid4().hex
     items = []
     seen = set()
+    spawns = 0
+    task_names = set()
     for call in msg.get('tool_calls') or []:
         func = call['function']
         if func.get('name') not in allowed:
@@ -113,11 +149,33 @@ def events(result, allowed, rid=None):
                 args = json.loads(args)
             if not isinstance(args, dict):
                 raise ValueError
+            try:
+                if func['name'] == 'spawn_agent':
+                    spawns += 1
+                    if spawns > 2:
+                        raise ValueError
+                    args = spawn_arguments(args, routes, task_names)
+                elif func['name'] == 'wait_agent' and is_v2(routes):
+                    validate_v2_wait(args)
+            except ValueError:
+                if func['name'] == 'wait_agent':
+                    raise BridgeError('wait_format', 'Invalid wait_agent arguments. No tools from this response were run. '
+                                      'Check existing agent reports before continuing.') from None
+                raise BridgeError('spawn_format', 'Invalid spawn_agent request. No tools from this response were run.') from None
             encoded = json.dumps(args, allow_nan=False, ensure_ascii=False)
+        except BridgeError:
+            raise
         except (TypeError, ValueError):
             raise BridgeError('tool_arguments', 'DeepSeek returned invalid tool arguments. The call was blocked.') from None
         items.append(dict(type='function_call', id='fc_' + uuid.uuid4().hex, call_id=call['id'],
                           name=func['name'], arguments=encoded, status='completed'))
+        namespace = (routes or {}).get(func['name'])
+        if namespace:
+            items[-1]['namespace'] = namespace
+        if namespace == 'collaboration' and func['name'] in ('spawn_agent', 'send_message', 'followup_task'):
+            # The local completion emitted plaintext arguments. Codex distinguishes
+            # an explicit empty list from an absent provider encryption marker.
+            items[-1]['encrypted_function_args'] = []
     if not items and choice['finish_reason'] == 'tool_calls':
         raise BridgeError('missing_call', 'DeepSeek indicated a tool request but supplied no call.')
     if not items and isinstance(msg.get('content'), str) and msg['content'].strip():
@@ -132,6 +190,42 @@ def events(result, allowed, rid=None):
     for i, item in enumerate(items):
         yield dict(type='response.output_item.done', output_index=i, item=item)
     yield dict(type='response.completed', response=dict(id=rid, status='completed', model=MODEL, usage=tokens, output=items))
+
+
+def checked_reply(data, generate, rid, routes):
+    """Retry a formatting failure once, before emitting any actionable event."""
+    request = data
+    for attempt in range(2):
+        allowed = {t['function']['name'] for t in request['tools']}
+        result = generate(request)
+        try:
+            return result, list(events(result, allowed, rid, routes))
+        except BridgeError as exc:
+            if attempt or not allowed or exc.code not in ('printed_call', 'spawn_format', 'wait_format'):
+                raise
+            # Never put the malformed output back into the model's input.
+            correction = (
+                'The previous response had an invalid tool format and was discarded. No tools ran from it. '
+                'Answer the original request. If a tool is needed, use one structured function call '
+                'from the supplied tools, with no tool syntax in the visible text. Otherwise answer in plain text.'
+            )
+            tools = data['tools']
+            if exc.code == 'wait_format':
+                # An invalid wait must not trigger a second launch of the same work.
+                correction += ' The wait_agent arguments were invalid. ' + V2_WAIT_HINT
+                tools = [t for t in tools if t['function']['name'] != 'spawn_agent']
+            elif 'spawn_agent' in allowed:
+                correction += ' ' + (V2_HINT if is_v2(routes) else V1_HINT)
+            messages = list(data['messages'])
+            if messages and messages[0]['role'] == 'system':
+                messages[0] = dict(messages[0], content=messages[0]['content'] + '\n\n' + correction)
+            else:
+                messages.insert(0, dict(role='system', content=correction))
+            request = dict(data, messages=messages, tools=tools, parallel_tool_calls=False)
+            if len(wire(request)) > MAX_TEXT and len(wire(data)) <= MAX_TEXT:
+                raise
+            print('DeepSeek format retry:', exc.code, 'spawn_available:',
+                  any(t['function']['name'] == 'spawn_agent' for t in tools), flush=True)
 
 
 class Adapter(BaseHTTPRequestHandler):
@@ -151,7 +245,7 @@ class Adapter(BaseHTTPRequestHandler):
         sock = self.connection
         return bool(select.select([sock], [], [], 0)[0]) and not sock.recv(1, socket.MSG_PEEK)
 
-    def run_live(self, data, key, rid):
+    def run_live(self, data, key, rid, routes):
         # The upstream is non-streaming. Keep Codex's SSE reader alive while
         # queued or generating, but never submit a cancelled queued request.
         started = int(time.time() * 1000)
@@ -162,19 +256,14 @@ class Adapter(BaseHTTPRequestHandler):
         def run():
             try:
                 deadline = time.monotonic() + WAIT_SECONDS
-                while not stopped.is_set():
-                    if time.monotonic() >= deadline:
-                        raise BridgeError('bridge_busy', 'Mac bridge queue timed out. No model request was sent.', 503)
-                    if self.server.gate.acquire(timeout=1):
-                        try:
-                            def ready():
-                                if stopped.is_set() or self.disconnected():
-                                    raise ConnectionAbortedError()
-                                state[0] = 'generating'
-                            result.append(self.server.complete(data, deadline, ready, stopped))
-                        finally:
-                            self.server.gate.release()
-                        return
+                def ready():
+                    if stopped.is_set() or self.disconnected():
+                        raise ConnectionAbortedError()
+                    state[0] = 'generating'
+                def generate(request):
+                    state[0] = 'waiting'
+                    return self.server.complete(request, deadline, ready, stopped)
+                result.append(checked_reply(data, generate, rid, routes))
             except Exception as error:
                 result.append(error)
             finally:
@@ -231,6 +320,7 @@ class Adapter(BaseHTTPRequestHandler):
         try:
             self.connection.settimeout(30)
             body = json.loads(self.rfile.read(length))
+            body, routes = prepare_agents(body)
             archive = registered_archive(body, self.server.archive_threads)
             if length > 8_000_000 and not archive:
                 return self.reject(413, 'Large native history needs a registered searchable archive.')
@@ -245,9 +335,9 @@ class Adapter(BaseHTTPRequestHandler):
                     return self.reject(413, 'The current request and required instructions alone are too large. Split the message or attach large text as a file.')
             self.server.check(data)
             phase = 'upstream'
-            result = self.run_live(data, key, rid) if live else self.server.complete(data)
+            result, output = (self.run_live(data, key, rid, routes) if live
+                              else checked_reply(data, self.server.complete, rid, routes))
             phase = 'reply'
-            output = list(events(result, {t['function']['name'] for t in data['tools']}, rid))
             self.server.observe(data, output)
             phase = 'delivery'
             for event in (output[1:] if self.streaming else output):
@@ -288,7 +378,9 @@ class Bridge(ThreadingHTTPServer):
         super().__init__(('127.0.0.1', port), Adapter)
         self.origin = origin.rstrip('/')
         self.secret = secrets.token_hex(32)
+        self.lanes = Lanes()
         self.gate = threading.Lock()
+        self.next_sample = 0
         self.slots = threading.BoundedSemaphore(4)
         self.settings_root = None
         self.heartbeat = 5
@@ -309,23 +401,48 @@ request_max_retries = 0
 stream_max_retries = 0
 '''
 
+    def health(self):
+        with self.opener.open(self.origin + '/health', timeout=5) as r:
+            status = json.load(r)
+        if status.get('model') != MODEL or status.get('status') != 'ok':
+            raise BridgeError('not_ready', 'Spark is unavailable or the expected DeepSeek model is not loaded.', 503)
+        return status
+
+    def service_actions(self):
+        if self.settings_root and time.monotonic() >= self.next_sample:
+            self.next_sample = time.monotonic() + 5
+            def poll():
+                if not self.lanes.lock.acquire(False):
+                    return
+                try:
+                    if not self.lanes.pending:
+                        self.lanes.observe(self.health(), self.settings_root)
+                except Exception:
+                    pass  # The hub expires stale meter data.
+                finally:
+                    self.lanes.lock.release()
+            threading.Thread(target=poll, daemon=True).start()
+
     def complete(self, data, deadline=None, ready=None, stopped=None):
-        quiet = None
-        for _ in range(WAIT_SECONDS // 2 if deadline is not None else 10):
-            if stopped and stopped.is_set():
-                raise ConnectionAbortedError()
-            if deadline is not None and time.monotonic() >= deadline:
-                raise BridgeError('busy', 'Spark stayed busy for ten minutes. No model request was sent.', 503)
-            with self.opener.open(self.origin + '/health', timeout=5) as r:
-                status = json.load(r)
-            if status['model'] != MODEL or status.get('status') != 'ok':
-                raise BridgeError('not_ready', 'Spark is unavailable or the expected DeepSeek model is not loaded.', 503)
-            available, quiet = capacity(status, quiet, time.monotonic())
-            if available:
-                break
-            time.sleep(2)
-        else:
-            raise BridgeError('busy', 'Spark is busy. This request was not sent to the model.', 503)
+        with self.lanes.request(self.settings_root) as ticket:
+            for _ in range(WAIT_SECONDS // 2 if deadline is not None else 10):
+                if stopped and stopped.is_set():
+                    raise ConnectionAbortedError()
+                if deadline is not None and time.monotonic() >= deadline:
+                    break
+                if self.lanes.admit(ticket, self.health, self.settings_root):
+                    if stopped and stopped.is_set():
+                        raise ConnectionAbortedError()
+                    if deadline is not None and time.monotonic() >= deadline:
+                        break
+                    return self.generate(data, ready)
+                if stopped:
+                    stopped.wait(2)
+                else:
+                    time.sleep(2)
+            raise BridgeError('busy', 'Spark stayed busy. No model request was sent.', 503)
+
+    def generate(self, data, ready):
         request = Request(self.origin + '/v1/chat/completions', wire(data),
                           {'Content-Type': 'application/json'})
         if ready:

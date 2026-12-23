@@ -4,6 +4,7 @@ import {
     getPermissionModeOptionsForFlavor,
     type CopilotAgentMode
 } from '@hapi/protocol'
+import { DshPermissionPicker, type ChangeDshPermissions } from './DshPermissions'
 import { ComposerPrimitive, useAui, useAuiState } from '@assistant-ui/react'
 import { flushTapSync } from '@assistant-ui/tap'
 import {
@@ -323,6 +324,7 @@ export function HappyComposer(props: {
     active?: boolean
     allowSendWhenInactive?: boolean
     thinking?: boolean
+    canSteer?: boolean
     agentState?: AgentState | null
     onPendingRequestClick?: (requestId: string) => void
     /** Quick toggle for hub input translation; omitted when the hub has no provider. */
@@ -356,6 +358,7 @@ export function HappyComposer(props: {
     onCollaborationModeChange?: (mode: CodexCollaborationMode) => void
     onCopilotAgentModeChange?: (mode: CopilotAgentMode) => void
     onPermissionModeChange?: (mode: PermissionMode) => void
+    onDshPermissionChange?: ChangeDshPermissions
     onModelChange?: (model: { provider: string; modelId: string } | string | null) => void
     /** Cursor: effort/variant wire id (separate from base model change). */
     onModelEffortChange?: (wireId: string | null) => void
@@ -629,9 +632,8 @@ export function HappyComposer(props: {
     })
     const [isExpanded, setIsExpanded] = useState(false)
     const [showSettings, setShowSettings] = useState(false)
-    // Anchored settings sheet: the model/effort value buttons open only their
-    // own section; the gear (null) opens the full sheet.
-    const [settingsSection, setSettingsSection] = useState<'model' | 'effort' | null>(null)
+    // The gear opens all sections. Value buttons open their section directly.
+    const [settingsSection, setSettingsSection] = useState<'model' | 'effort' | 'permissions' | null>(null)
     const isAborting = props.isAborting ?? false
     const [isSwitching, setIsSwitching] = useState(false)
     const [showContinueHint, setShowContinueHint] = useState(false)
@@ -645,6 +647,7 @@ export function HappyComposer(props: {
     const richInputRef = useRef<RichComposerInputHandle>(null)
     const richComposerFueAnchorRef = useRef<HTMLDivElement>(null)
     const settingsButtonRef = useRef<HTMLButtonElement>(null)
+    const permissionButtonRef = useRef<HTMLButtonElement>(null)
     const modelValueButtonRef = useRef<HTMLButtonElement>(null)
     const effortValueButtonRef = useRef<HTMLButtonElement>(null)
     const settingsOverlayRef = useRef<HTMLDivElement>(null)
@@ -747,6 +750,12 @@ export function HappyComposer(props: {
             scratchlistMode: props.scratchlistMode ?? false,
         })
     const canSend = (hasText || hasAnyAttachments) && attachmentsReady && !controlsDisabled
+    // Match hub follow-up admission. Attachments can still be steered from
+    // the queue on runners that support their native format.
+    const showSteer = props.canSteer && active && thinking && !controlledByUser
+        && pendingSendIntentRef && !props.scratchlistMode && pendingSchedule == null
+        && !blocksScheduling && hasText && !trimmed.startsWith('/')
+        && effectiveVoiceStatus !== 'connected' && effectiveVoiceStatus !== 'connecting'
 
     useEffect(() => {
         if (!sessionId) return
@@ -1078,10 +1087,13 @@ export function HappyComposer(props: {
         }
     }, [switchDisabled, onSwitchToRemote, haptic])
 
-    const permissionModeOptions = useMemo(
-        () => getPermissionModeOptionsForFlavor(agentFlavor),
-        [agentFlavor]
-    )
+    const permissionModeOptions = useMemo(() => {
+        const options = getPermissionModeOptionsForFlavor(agentFlavor)
+        // Updated DSH workers explicitly advertise default or safe-yolo.
+        // Old workers and launch-only sandbox presets have no live switch.
+        if (agentFlavor === 'dsh' && !options.some(option => option.mode === rawPermissionMode)) return []
+        return options
+    }, [agentFlavor, rawPermissionMode])
     const collaborationModeOptions = useMemo(
         () => agentFlavor === 'codex' ? getCodexCollaborationModeOptions() : [],
         [agentFlavor]
@@ -1170,8 +1182,12 @@ export function HappyComposer(props: {
         [agentFlavor, effort, selectedPiModel, availableEffortOptions]
     )
     const permissionModes = useMemo(
-        () => permissionModeOptions.map((option) => option.mode),
-        [permissionModeOptions]
+        // A shortcut must never cycle into full access.
+        () => permissionModeOptions.filter(option =>
+            !(agentFlavor === 'codex' && option.mode === 'yolo') &&
+            !(agentFlavor === 'claude' && option.mode === 'bypassPermissions')
+        ).map(option => option.mode),
+        [permissionModeOptions, agentFlavor]
     )
 
     const handleUserSchedule = useCallback((nextPendingSchedule: PendingSchedule) => {
@@ -1382,6 +1398,7 @@ export function HappyComposer(props: {
     const dismissSettingsWithFocus = useCallback(() => {
         const trigger = settingsSection === 'model' ? modelValueButtonRef.current
             : settingsSection === 'effort' ? effortValueButtonRef.current
+            : settingsSection === 'permissions' ? permissionButtonRef.current
             : settingsButtonRef.current
         dismissSettings()
         trigger?.focus({ preventScroll: true })
@@ -1482,7 +1499,8 @@ export function HappyComposer(props: {
             }
         }
 
-        if (matchesChatShortcut(e, shortcuts.permission) && isChatShortcutEvent(e.nativeEvent)
+        // Require an explicit selection before DSH can auto-approve shell commands.
+        if (!controlsDisabled && agentFlavor !== 'dsh' && matchesChatShortcut(e, shortcuts.permission) && isChatShortcutEvent(e.nativeEvent)
             && onPermissionModeChange && permissionModes.length > 0) {
             e.preventDefault()
             const currentIndex = permissionModes.indexOf(permissionMode)
@@ -1500,6 +1518,8 @@ export function HappyComposer(props: {
         handleSuggestionSelect,
         threadIsRunning,
         handleAbort,
+        agentFlavor,
+        controlsDisabled,
         onPermissionModeChange,
         permissionMode,
         permissionModes,
@@ -1561,11 +1581,10 @@ export function HappyComposer(props: {
         }
     }, [api, pendingSchedule])
 
-    // Opens (or closes) the settings sheet. `section` anchors the sheet to a
-    // single section ('model' / 'effort'); the gear passes nothing = full sheet.
+    // Opens (or closes) the settings sheet.
     // Re-clicking with a different anchor while open switches the anchor
     // instead of closing, so model->effort moves between sections directly.
-    const handleSettingsToggle = useCallback((section: 'model' | 'effort' | null = null) => {
+    const handleSettingsToggle = useCallback((section: typeof settingsSection = null) => {
         haptic('light')
         if (showSettings && section !== settingsSection) {
             // Open with a different anchor: switch sections, keep the sheet up.
@@ -1636,6 +1655,7 @@ export function HappyComposer(props: {
             if (!(target instanceof Node)) return
             if (settingsOverlayRef.current?.contains(target)) return
             if (settingsButtonRef.current?.contains(target)) return
+            if (permissionButtonRef.current?.contains(target)) return
             if (modelValueButtonRef.current?.contains(target)) return
             if (effortValueButtonRef.current?.contains(target)) return
             dismissSettings()
@@ -1716,7 +1736,10 @@ export function HappyComposer(props: {
 
     const showCollaborationSettings = Boolean(onCollaborationModeChange && collaborationModeOptions.length > 0)
     const showCopilotAgentModeSettings = Boolean(onCopilotAgentModeChange && copilotAgentModeOptions.length > 0)
-    const showPermissionSettings = Boolean(onPermissionModeChange && permissionModeOptions.length > 0)
+    const dshPermissions = agentFlavor === 'dsh' ? agentState?.dshPermissions : undefined
+    const changeDsh = props.onDshPermissionChange
+    const directPermissions = agentFlavor === 'dsh' || agentFlavor === 'claude' || agentFlavor === 'codex'
+    const showPermissionSettings = directPermissions || Boolean(onPermissionModeChange && permissionModeOptions.length > 0)
     const showModelSettings = agentFlavor === 'pi'
         // Pi models only come from the dynamic piModels catalog; never fall
         // back to the generic synthesized modelOptions rows (they would post a
@@ -1948,14 +1971,14 @@ export function HappyComposer(props: {
         // Unified settings sheet for every flavor (Pi included).
         // Anchored open (settingsSection): a model/effort value button expands
         // only its own area; the gear (null) expands the full sheet.
-        const sheetModelAreaOn = settingsSection !== 'effort'
-        const sheetEffortAreaOn = settingsSection !== 'model'
         const sheetOthersOn = settingsSection === null
+        const sheetModelAreaOn = sheetOthersOn || settingsSection === 'model'
+        const sheetEffortAreaOn = sheetOthersOn || settingsSection === 'effort'
         const sheetModelSettings = showModelSettings && sheetModelAreaOn
         const sheetModelEffortSettings = showModelEffortSettings && sheetModelAreaOn
         const sheetModelReasoningEffortSettings = showModelReasoningEffortSettings && sheetEffortAreaOn
         const sheetEffortSettings = showEffortSettings && sheetEffortAreaOn
-        const sheetPermissionSettings = showPermissionSettings && sheetOthersOn
+        const sheetPermissionSettings = showPermissionSettings && (sheetOthersOn || settingsSection === 'permissions')
         const sheetFastModeSettings = showFastModeSettings && (sheetOthersOn || settingsSection === 'model')
         const sheetCollaborationSettings = showCollaborationSettings && sheetOthersOn
         const sheetCopilotAgentModeSettings = showCopilotAgentModeSettings && sheetOthersOn
@@ -2174,15 +2197,35 @@ export function HappyComposer(props: {
                             <div className="mx-3 h-px bg-[var(--app-divider)]" />
                         ) : null}
 
-                        {sheetPermissionSettings ? (
+                        {sheetPermissionSettings && (agentFlavor === 'dsh' && !active) ? (
+                            <p role="status" className="px-3 py-2 text-sm">Resume this DSH chat to change approvals.</p>
+                        ) : sheetPermissionSettings && dshPermissions && changeDsh ? (
+                            <DshPermissionPicker key={dshPermissions.revision} state={dshPermissions}
+                                onChange={changeDsh} disabled={controlsDisabled} />
+                        ) : sheetPermissionSettings && (dshPermissions || !onPermissionModeChange || !permissionModeOptions.length) ? (
+                            <p role="status" className="px-3 py-2 text-sm">
+                                This worker does not offer approval changes for this chat.
+                            </p>
+                        ) : sheetPermissionSettings ? (
                             <div className="py-2">
                                 <div className="px-3 pb-1 text-xs font-semibold text-[var(--app-hint)]">
                                     {t('misc.permissionMode')}
                                 </div>
+                                {controlsDisabled ? (
+                                    <p role="status" className="px-3 pb-1 text-xs">Approval changes are paused while chat controls are disabled.</p>
+                                ) : !active ? (
+                                    <p className="px-3 pb-1 text-xs">Changes take effect when this chat resumes.</p>
+                                ) : null}
+                                {agentFlavor === 'dsh' && (
+                                    <p className="px-3 pb-1 text-xs text-[var(--app-hint)]">
+                                        {t('misc.dshApprovalHint')}
+                                    </p>
+                                )}
                                 {permissionModeOptions.map((option) => (
                                     <button
                                         key={option.mode}
                                         type="button"
+                                        aria-pressed={permissionMode === option.mode}
                                         disabled={controlsDisabled}
                                         className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors ${
                                             controlsDisabled
@@ -2360,6 +2403,7 @@ export function HappyComposer(props: {
         showCollaborationSettings,
         showCopilotAgentModeSettings,
         showPermissionSettings,
+        dshPermissions, changeDsh, active, onPermissionModeChange,
         showModelSettings,
         showModelEffortSettings,
         visibleModelEffortOptions,
@@ -2443,7 +2487,12 @@ export function HappyComposer(props: {
                         modelReasoningEffort={modelReasoningEffort}
                         effort={effort}
                         serviceTier={serviceTier}
-                        permissionMode={permissionMode}
+                        permissionMode={agentFlavor === 'dsh' ? rawPermissionMode : permissionMode}
+                        approvals={directPermissions ? {
+                            ref: permissionButtonRef,
+                            open: showSettings && settingsSection === 'permissions',
+                            toggle: () => handleSettingsToggle('permissions')
+                        } : undefined}
                         collaborationMode={collaborationMode}
                         copilotAgentMode={copilotAgentMode}
                         agentFlavor={agentFlavor}
@@ -2488,7 +2537,7 @@ export function HappyComposer(props: {
                     ) : null}
 
                     <div
-                        className={`flex overflow-hidden rounded-[20px] bg-[var(--app-secondary-bg)] ${
+                        className={`composer-surface flex overflow-hidden rounded-[20px] bg-[var(--app-secondary-bg)] ${
                             isExpanded ? 'min-h-0 flex-1' : ''
                         } ${
                             sendError ? 'ring-1 ring-red-500' : ''
@@ -2642,7 +2691,7 @@ export function HappyComposer(props: {
                                 attachmentsEnabled={props.attachmentsEnabled}
                                 modelValueLabel={modelValueLabel}
                                 modelValueDisabled={modelEffortControlsDisabled}
-                                modelValueOpen={showSettings && settingsSection !== 'effort'}
+                                modelValueOpen={showSettings && (settingsSection === null || settingsSection === 'model')}
                                 onModelValueToggle={handleModelValueToggle}
                                 fastModeEnabled={displayedServiceTier === 'fast'}
                                 onFastModeToggle={onServiceTierChange
@@ -2650,7 +2699,7 @@ export function HappyComposer(props: {
                                     : undefined}
                                 effortValueLabel={effortValueLabel}
                                 effortValueDisabled={modelEffortControlsDisabled}
-                                effortValueOpen={showSettings && settingsSection !== 'model'}
+                                effortValueOpen={showSettings && (settingsSection === null || settingsSection === 'effort')}
                                 onEffortValueToggle={handleEffortValueToggle}
                                 scratchlistMode={props.scratchlistMode}
                                 scratchlistCount={props.scratchlistCount}
@@ -2659,14 +2708,26 @@ export function HappyComposer(props: {
                                 omitPrimaryButton
                             />
                         </div>
-                        {/* Collapsed card: fill-height primary (empty → voice; draft → Send). Expanded: compact. */}
+                        {/* Keep the primary action next to the scrollable toolbar. */}
                         <div
                             className={
                                 primaryFillHeight
-                                    ? 'flex shrink-0 self-stretch items-stretch'
+                                    ? 'composer-primary flex shrink-0 items-end self-stretch'
                                     : 'flex shrink-0 items-end self-stretch py-3 pr-3'
                             }
                         >
+                            {showSteer ? (
+                                <button
+                                    type="button"
+                                    disabled={!canSend || isAborting}
+                                    title={t('queuedMessages.steer')}
+                                    className="mr-1 flex h-9 items-center rounded-full bg-[var(--app-secondary-bg)] px-2.5 text-xs font-medium text-[var(--app-fg)] hover:bg-[var(--app-border)] disabled:opacity-50"
+                                    onMouseDown={event => event.preventDefault()}
+                                    onClick={() => flushAndSend('steer')}
+                                >
+                                    {t('composer.steer')}
+                                </button>
+                            ) : null}
                             <UnifiedButton
                                 canSend={canSend}
                                 voiceStatus={effectiveVoiceStatus}

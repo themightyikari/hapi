@@ -5,9 +5,7 @@ import { zstdCompressSync, zstdDecompressSync } from 'node:zlib'
  *  plaintext rows stay grep-able when inspecting the DB by hand. */
 export const COMPRESS_MIN_CHARS = 256
 
-/** Per-string cap inside agent message content. Tool results above this are
- *  head+tail truncated at ingest — a single file read or build log can otherwise
- *  persist megabytes that no client ever renders in full. */
+/** Historical comparison format only. Never truncate newly stored content. */
 export const TRUNCATE_STRING_LIMIT = 64 * 1024
 const TRUNCATE_HEAD = 48 * 1024
 const TRUNCATE_TAIL = 12 * 1024

@@ -847,6 +847,13 @@ describe('QueuedMessagesBar steer action', () => {
         expect(screen.queryByRole('button', { name: 'Steer queued message' })).toBeNull()
     })
 
+    it('explains queue fallback when an active turn cannot take a steer', () => {
+        renderQueuedMessage(null, null, 0, false, null, {}, true)
+        expect(screen.queryByRole('button', { name: 'Steer queued message' })).toBeNull()
+        expect(screen.getByText('queuedMessages.steerUnavailable')).toBeVisible()
+        expect(screen.getByRole('button', { name: 'Cancel queued message' })).toBeEnabled()
+    })
+
     it('hides the Steer button on future-scheduled rows', () => {
         const api = { steerMessage: mocks.steerMessage } as unknown as ApiClient
         renderQueuedMessage(Date.now() + 60_000, null, 0, true, api)

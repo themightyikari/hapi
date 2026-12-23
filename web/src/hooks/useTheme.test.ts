@@ -22,7 +22,7 @@ describe('useTheme', () => {
         initializeTheme()
 
         const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
-        expect(meta?.content).toBe(getThemeColor('light'))
+        expect(meta?.content).toBe(getThemeColor('dark'))
         expect(meta?.hasAttribute('media')).toBe(false)
     })
 
@@ -31,6 +31,7 @@ describe('useTheme', () => {
 
 
     it('clears the boot-time inline html background when runtime theme initializes', () => {
+        localStorage.setItem('hapi-appearance', 'light')
         document.documentElement.style.backgroundColor = '#fbfbff'
         localStorage.setItem('hapi-color-theme', 'one')
 
@@ -41,6 +42,7 @@ describe('useTheme', () => {
     })
 
     it('updates browser theme color after a cross-tab color theme change', () => {
+        localStorage.setItem('hapi-appearance', 'light')
         localStorage.setItem('hapi-color-theme', 'one')
         initializeTheme()
         expect(document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content).toBe('#fbfbff')
@@ -54,6 +56,7 @@ describe('useTheme', () => {
     })
 
     it('updates the browser theme color when appearance changes', () => {
+        initializeTheme()
         const { result } = renderHook(() => useAppearance())
 
         act(() => {
@@ -86,7 +89,7 @@ describe('useTheme', () => {
     })
 
     it('does not auto-select OLED for the system appearance', () => {
-        // No stored appearance => system; system must resolve to light/dark, never OLED.
+        localStorage.setItem('hapi-appearance', 'system')
         initializeTheme()
 
         const theme = document.documentElement.getAttribute('data-theme')

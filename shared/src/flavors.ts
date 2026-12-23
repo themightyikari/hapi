@@ -44,6 +44,7 @@ type FlavorTraits = LaunchPermissionTraits & {
     readonly permissionReplyStyle: PermissionReplyStyle
     /** Permission modes offered for the flavor; empty when the flavor has none. */
     readonly permissionModes: readonly PermissionMode[]
+    readonly livePermissionModes: readonly PermissionMode[]
     /** Whether the mode is one of the flavor's permission modes. */
     allowsPermissionMode(mode: string): mode is PermissionMode
     /** New-session form permission mode: `shared` selectable in the shared form state, `separate` selectable in the flavor's own state, `managed` not selectable. */
@@ -77,6 +78,8 @@ type FlavorSpec<
     effort: FlavorEffortTrait | null
     permissionReplyStyle: PermissionReplyStyle
     permissionModes: TModes
+    /** Override for in-chat approvals that must not become spawn defaults. */
+    livePermissionModes?: readonly PermissionMode[]
     /** Modes accepted at launch time; null uses `permissionModes`. */
     launchPermissionModes: TLaunchModes
     decisionToolNamePrefix: string | null
@@ -127,6 +130,7 @@ function defineFlavor<
         effort: spec.effort,
         permissionReplyStyle: spec.permissionReplyStyle,
         permissionModes: spec.permissionModes,
+        livePermissionModes: spec.livePermissionModes ?? spec.permissionModes,
         launchPermissionModes,
         allowsPermissionMode: (mode): mode is TModes[number] => (spec.permissionModes as readonly string[]).includes(mode),
         allowsLaunchPermissionMode: (mode): mode is LaunchModeOf<TModes, TLaunchModes> => (launchPermissionModes as readonly string[]).includes(mode),
@@ -218,8 +222,9 @@ const dsh = defineFlavor({
     settingsFields: [],
     effort: { wireField: 'modelReasoningEffort', valueSource: 'fixed-presets', field: null, displayWireField: null, defaultWhenUnset: false, withModelChange: false, launchGatedBySelectedModel: false },
     permissionReplyStyle: 'generic',
-    // DSH applies its own server-side permission policy, so no modes are offered.
+    // Only HAPI's handling of future ACP prompts can change during a turn.
     permissionModes: [],
+    livePermissionModes: ['default', 'safe-yolo'],
     // Spawn-time sandbox presets are not UI-selectable modes, but the launcher
     // accepts them when starting a session or automating a spawn.
     launchPermissionModes: ['default', 'read-only', 'safe-yolo', 'yolo'],
@@ -227,7 +232,8 @@ const dsh = defineFlavor({
     ownPermissionFormState: false,
     migratesYoloToggle: false,
     creatable: true,
-    steering: null,
+    // Only the native DSH overlay publishes steeringActive during an ACP prompt.
+    steering: { activeTurnState: 'steeringActive' },
 })
 
 const copilot = defineFlavor({
@@ -374,6 +380,7 @@ const UNKNOWN_FLAVOR_TRAITS: FlavorTraits = {
     permissionReplyStyle: 'generic',
     // Unknown flavors fall back to the Claude list, including its --yolo target.
     permissionModes: claude.permissionModes,
+    livePermissionModes: claude.livePermissionModes,
     launchPermissionModes: claude.launchPermissionModes,
     allowsLaunchPermissionMode: claude.allowsLaunchPermissionMode,
     launchYoloPermissionMode: claude.launchYoloPermissionMode,
@@ -530,4 +537,12 @@ export function getPermissionModesForFlavor(flavor?: string | null): readonly Pe
 
 export function isPermissionModeAllowedForFlavor(mode: PermissionMode, flavor?: string | null): boolean {
     return getPermissionModesForFlavor(flavor).includes(mode)
+}
+
+export function getLivePermissionModesForFlavor(flavor?: string | null): readonly PermissionMode[] {
+    return traitsOf(flavor).livePermissionModes
+}
+
+export function isLivePermissionModeAllowedForFlavor(mode: PermissionMode, flavor?: string | null): boolean {
+    return getLivePermissionModesForFlavor(flavor).includes(mode)
 }

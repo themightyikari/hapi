@@ -13,6 +13,12 @@ const progress = z.object({
     phase: z.enum(['waiting', 'generating']), started: z.number(), updated: z.number(), tokens: limit
 })
 
+const count = z.number().int().nonnegative()
+const lanes = z.object({
+    updated: count, active: count.max(3), limit: count.min(1).max(3), queued: count,
+    connections: count, waiting: count, warming: z.boolean()
+})
+
 async function readOptional(path: string) {
     try {
         return JSON.parse(await readFile(path, 'utf8')) as unknown
@@ -58,7 +64,16 @@ export function registerDeepSeekReplies(app: Hono<WebAppEnv>, engine: () => Sync
                 phase: status.data.phase, tokens: status.data.tokens,
                 elapsed: Math.max(0, Math.floor((now - status.data.started) / 1000))
             } : null
-            return c.json({ tokens, progress: active } satisfies DeepSeekReplySettings)
+            const sample = lanes.safeParse(await readOptional(join(root, 'lanes.json')).catch(() => undefined))
+            const meter = sample.success && Math.abs(Date.now() - sample.data.updated) < 20_000
+                ? sample.data : undefined
+            return c.json({
+                tokens, progress: active,
+                lanes: meter && {
+                    active: meter.active, limit: meter.limit, queued: meter.queued,
+                    connections: meter.connections, waiting: meter.waiting, warming: meter.warming
+                }
+            } satisfies DeepSeekReplySettings)
         } catch {
             return c.json({ error: 'Could not load or save this chat’s reply limit.' }, 500)
         }

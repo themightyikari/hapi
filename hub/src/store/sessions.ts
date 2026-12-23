@@ -88,6 +88,8 @@ const SIMPLE_RESUME_TOKENS = [
 // `null` remains the explicit-clear sentinel handled by carryForwardIfMissing.
 const HUB_OWNED_METADATA_FIELDS = [
     'deepSeekArchive',
+    'deepSeekSourceThreadId',
+    'dshImportedAt',
     'codexArchivedFork',
     'codexResumePending',
     'titleSuggestionAutoAttemptedAt',

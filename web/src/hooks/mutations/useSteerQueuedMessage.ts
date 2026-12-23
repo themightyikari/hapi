@@ -10,18 +10,52 @@ type SteerQueuedMessageInput = {
 }
 
 /**
- * Mutation: deliver one queued message into the active Pi turn (native steer).
+ * Mutation: deliver one queued message into the active turn (native steer).
  *
  * Non-optimistic on purpose: the CLI acknowledges the steer via the existing
  * `messages-consumed` event, which flips the row to invoked and removes it from
  * the floating bar. An optimistic removal here would fight that event and
  * would need a revert path for the failure case anyway.
  *
- * Failure surfaces as a toast; the row stays queued and can be retried.
+ * On a failed attempt the persisted state distinguishes requeue from uncertain delivery.
  */
 export function useSteerQueuedMessage(api: ApiClient | null) {
     const { t } = useTranslation()
     const { addToast } = useToast()
+
+    // A refusal can race a dispatching event and a dropped requeue event.
+    // Read the persisted outcome before exposing another attempt.
+    async function reconcile(sessionId: string, localId: string, accepted: boolean) {
+        if (!api) return
+        const current = () => getMessageWindowState(sessionId).messages.find(message => message.localId === localId)
+        const before = current()
+        // A successful RPC can beat the pending SSE. Hold the row without
+        // claiming invocation, but never replace an already observed outcome.
+        if (!before || before.invokedAt !== null) return
+        if (before.deliveryState === 'indeterminate' && (accepted || !before.deliveryPending)) return
+        if (accepted) markMessagesDispatching(sessionId, [localId])
+        const pending = current()
+        try {
+            const state = await api.getQueuedState(sessionId, [localId])
+            const invoked = state.invokedLocalMessages.find(message => message.localId === localId)
+            if (invoked) {
+                markMessagesConsumed(sessionId, [localId], invoked.invokedAt)
+            } else if (current() === pending) {
+                if (state.dispatchingLocalIds?.includes(localId)) {
+                    markMessagesDispatching(sessionId, [localId])
+                } else if (state.indeterminateLocalIds?.includes(localId)) {
+                    markMessagesIndeterminate(sessionId, [localId])
+                } else if (state.queuedLocalIds.includes(localId)) {
+                    markMessagesRequeued(sessionId, [localId])
+                } else {
+                    reconcileQueuedLocalIds(sessionId, [localId], [])
+                }
+            }
+        } catch {
+            // An unavailable readback is not evidence of rejection or
+            // delivery. Preserve the hold until SSE/reconnect reconciles it.
+        }
+    }
 
     const mutation = useMutation({
         mutationFn: async (input: SteerQueuedMessageInput) => {
@@ -32,6 +66,7 @@ export function useSteerQueuedMessage(api: ApiClient | null) {
         },
         onSuccess: async (result, input) => {
             if (result.status === 'failed') {
+                if (result.localId) await reconcile(input.sessionId, result.localId, false)
                 addToast({
                     title: t('queuedMessages.steerFailed'),
                     body: result.error ?? '',
@@ -47,38 +82,13 @@ export function useSteerQueuedMessage(api: ApiClient | null) {
                 // stale actionable row (mirrors useCancelQueuedMessage).
                 markMessagesConsumed(input.sessionId, [result.message.localId], result.message.invokedAt)
             }
-            if (result.status === 'steered' && result.localId && api) {
-                const localId = result.localId
-                const current = () => getMessageWindowState(input.sessionId).messages.find(message => message.localId === localId)
-                const before = current()
-                // A successful RPC can beat the pending SSE. Hold the row without
-                // claiming invocation, but never replace an already observed outcome.
-                if (!before || before.invokedAt !== null || before.deliveryState === 'indeterminate') return
-                markMessagesDispatching(input.sessionId, [localId])
-                const pending = current()
-                try {
-                    const state = await api.getQueuedState(input.sessionId, [localId])
-                    const invoked = state.invokedLocalMessages.find(message => message.localId === localId)
-                    if (invoked) {
-                        markMessagesConsumed(input.sessionId, [localId], invoked.invokedAt)
-                    } else if (current() === pending) {
-                        if (state.dispatchingLocalIds?.includes(localId)) {
-                            markMessagesDispatching(input.sessionId, [localId])
-                        } else if (state.indeterminateLocalIds?.includes(localId)) {
-                            markMessagesIndeterminate(input.sessionId, [localId])
-                        } else if (state.queuedLocalIds.includes(localId)) {
-                            markMessagesRequeued(input.sessionId, [localId])
-                        } else {
-                            reconcileQueuedLocalIds(input.sessionId, [localId], [])
-                        }
-                    }
-                } catch {
-                    // An unavailable readback is not evidence of rejection or
-                    // delivery. Preserve the hold until SSE/reconnect reconciles it.
-                }
+            if (result.status === 'steered') {
+                await reconcile(input.sessionId, result.localId, true)
             }
         },
-        onError: (error, input) => {
+        onError: async (error, input) => {
+            const row = getMessageWindowState(input.sessionId).messages.find(message => message.id === input.messageId)
+            if (row?.localId) await reconcile(input.sessionId, row.localId, false)
             addToast({
                 title: t('queuedMessages.steerFailed'),
                 body: error instanceof Error ? error.message : '',

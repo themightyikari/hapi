@@ -16,7 +16,7 @@ export type SessionHeaderMetadataKey =
 export type SessionHeaderMetadataPreferences = Record<SessionHeaderMetadataKey, boolean>
 
 export const DEFAULT_SESSION_HEADER_METADATA: SessionHeaderMetadataPreferences = {
-    showLabels: true,
+    showLabels: false,
     agent: true,
     project: true,
     model: true,

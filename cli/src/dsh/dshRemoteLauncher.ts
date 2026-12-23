@@ -1,4 +1,5 @@
 import React from 'react'
+import { DshPermissions } from './permissions'
 import { RPC_METHODS } from '@hapi/protocol'
 import { logger } from '@/ui/logger'
 import { convertAgentMessage } from '@/agent/messageConverter'
@@ -13,6 +14,7 @@ import { AcpPermissionHandler } from '@/modules/common/permission/AcpPermissionH
 import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport'
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge'
 import { createDshBackend } from './utils/dshBackend'
+import { DshSteering } from './utils/dshSteering'
 import { buildDshPromptContent } from './utils/dshPromptContent'
 import type { DshSession } from './session'
 
@@ -63,6 +65,8 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
      * switch-to-local, kill): those reset the pending queue, so the loop's
      * mid-prep batch checks must drop instead of requeueing. */
     private terminalAbortCount = 0
+    // Includes prompt preparation after dequeue, before thinking becomes true.
+    private processingBatch = false
     private currentBackendModel: string | null = null
     /** Live reasoning-effort preference ('' = Provider default); re-applied on respawn. */
     private currentReasoningEffort: string | null = null
@@ -78,6 +82,11 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
     private happyServer: { stop: () => void } | null = null
     /** ACP form of the hapi MCP bridge servers (name/command/args/env). */
     private acpMcpServers: McpServerStdio[] = []
+    private steering?: DshSteering
+    private readonly approvals: DshPermissions
+    private idleWake?: AbortController
+    private requiredResumeId?: string
+    private requestedSandbox?: string
 
     constructor(
         private readonly session: DshSession,
@@ -101,6 +110,11 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         } = {}
     ) {
         super(process.env.DEBUG ? session.logPath : undefined)
+        this.approvals = new DshPermissions(session, opts.permissionMode, () => this.idleWake?.abort())
+        session.approvals = this.approvals
+        if (session.sessionId && session.client.getMetadata?.()?.dshApproval?.sessionId === session.sessionId) {
+            this.requiredResumeId = session.sessionId
+        }
     }
 
     async launch(): Promise<RemoteLauncherExitReason> {
@@ -122,6 +136,8 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
     }
 
     protected async runMainLoop(): Promise<void> {
+        this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.SteerQueuedMessage,
+            async (payload: unknown) => this.steering?.steer(payload) ?? { steered: false, error: 'No active DSH steering extension' })
         // Seed a pending placeholder BEFORE the awaited bridge build: the
         // handler below is registered immediately, and a picker query that
         // lands while the bridge HTTP server is still being built must park
@@ -171,8 +187,16 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         })
         this.happyServer = happyServer
         this.acpMcpServers = toAcpMcpServers(mcpServers)
+        const bridge = this.acpMcpServers.find(server => server.name === 'hapi')
+        const bridgeCommand = bridge && bridge.args.includes('--hapi-session-id') &&
+            bridge.args.at(-1) === this.session.client.sessionId
+            ? [bridge.command, ...bridge.args].join(' ') : undefined
 
         await this.establishBackend({ respawn: false })
+        this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.SetDshPermissions, async (payload: unknown) => {
+            if (this.shouldExit) throw new Error('Session closing')
+            return this.approvals.request(payload)
+        })
 
         this.setupAbortHandlers(this.session.client.rpcHandlerManager, {
             onAbort: () => this.handleAbort(),
@@ -184,6 +208,25 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         while (!this.shouldExit) {
             await this.waitForAbortBarrier();
             if (this.shouldExit) break
+            // This is the only place that can replace the sandbox. No batch is
+            // checked out, prompt and steering have settled, and queued work
+            // retains its original permissions. New arrivals wait in the queue.
+            if (this.approvals.snapshot.phase === 'waiting' && this.session.queue.size() === 0 &&
+                !this.session.queue.isClosed() && !this.session.thinking && !this.steering &&
+                !this.approvals.hasTools && !this.permissionHandler?.hasPendingRequests() && !this.respawnInProgress &&
+                (!this.backend || this.backend.canRestartDshWorker(bridgeCommand))) {
+                await this.approvals.applyWhenIdle(
+                    Boolean(this.backend?.supportsSessionResume() && this.backend.supportsDshPermissions() &&
+                        this.acpSessionId === this.session.sessionId),
+                    async mode => {
+                        if (this.shouldExit) throw new Error('Session closing')
+                        this.requiredResumeId = this.session.sessionId ?? undefined
+                        this.opts.permissionMode = mode
+                        this.requestedSandbox = mode === 'yolo' ? 'danger-full-access' : mode === 'read-only' ? mode : 'workspace-write'
+                        await this.respawnBackend(true)
+                    })
+                continue
+            }
             // Capture the signal per iteration: handleAbort swaps in a fresh
             // AbortController right after aborting, so re-reading
             // this.abortController.signal below would see the replacement
@@ -192,11 +235,18 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             const signal = this.abortController.signal
             // Defer hub ack until the dispatch commit point below: a batch
             // dropped by a concurrent teardown must not be stamped `invoked`.
-            const batch = await this.session.queue.waitForDeferredBatch(signal)
+            // Only wake the empty queue. Never abort a prompt to change settings.
+            const wake = this.idleWake = new AbortController()
+            const recheck = this.approvals.snapshot.phase === 'waiting' && !this.session.queue.isClosed()
+                ? setTimeout(() => wake.abort(), 1500) : undefined
+            const batch = await this.session.queue.waitForDeferredBatch(AbortSignal.any([signal, wake.signal]))
+            clearTimeout(recheck)
+            this.idleWake = undefined
             if (!batch) {
-                if (signal.aborted && !this.shouldExit) continue
+                if ((signal.aborted || wake.signal.aborted) && !this.shouldExit) continue
                 break
             }
+            this.processingBatch = true
             let batchSettled = false
             const requeue = () => {
                 if (!this.session.queue.isClosed()) {
@@ -308,8 +358,10 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                                 // mismatches terminally (invalidParams).
                                 mcpServers: this.acpMcpServers
                             })
+                            if (this.requiredResumeId && acpSessionId !== this.requiredResumeId) throw new Error('Unexpected DSH session ID')
                             resumed = true
                         } catch (error) {
+                            if (this.requiredResumeId || backend.supportsDshSteering()) throw error
                             // Mirror the startup path: a stale on-disk session must
                             // not strand the HAPI session.
                             const message = error instanceof Error ? error.message : String(error)
@@ -317,6 +369,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                         }
                     }
                     if (!resumed) {
+                        if (this.requiredResumeId) throw new Error('Cannot replace the original DSH session')
                         acpSessionId = await backend.newSession({
                             cwd: this.session.path,
                             mcpServers: this.acpMcpServers
@@ -560,8 +613,20 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
 
             this.messageBuffer.addMessage(batch.message, 'user')
             let failureMessage: string | null = null
+            const steering = backend.supportsDshSteering() && !batch.isolate && !batch.message.trimStart().startsWith('/')
+                ? new DshSteering(this.session, backend, acpSessionId, batch.mode, () =>
+                    this.shouldExit || generationAtDequeue !== this.abortGeneration ||
+                    this.backend !== backend || this.permissionHandler?.hasPendingRequests() === true)
+                : undefined
+            this.steering = steering
             try {
-                await backend.prompt(acpSessionId, prompt, (message) => this.handleAgentMessage(message))
+                try {
+                    await backend.prompt(acpSessionId, prompt, (message) => this.handleAgentMessage(message),
+                        steering ? { timing: steering.timing } : undefined)
+                } finally {
+                    this.steering = undefined
+                    await steering?.drain()
+                }
             } catch (error) {
                 const message = error instanceof Error ? error.message : String(error)
                 logger.warn('[dsh-acp] prompt failed', { message })
@@ -574,7 +639,11 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 // same way. Regular JSON-RPC rejections (unknown session,
                 // etc.) do not carry it and keep the surface-and-continue
                 // behavior.
-                if (isAcpIndeterminateError(error) && !this.shouldExit) {
+                if (isAcpIndeterminateError(error) && steering?.mayHaveSteered && !this.shouldExit) {
+                    // A retry of the pre-steer prompt could override the user's correction.
+                    failureMessage = 'DSH disconnected after a steer. Check the conversation before retrying.'
+                    await this.respawnBackend().catch(err => logger.warn('[dsh-acp] reconnect after steer failed', err))
+                } else if (isAcpIndeterminateError(error) && !this.shouldExit) {
                     // Rebuild the backend, resume the pinned dshSessionId on a
                     // fresh child, re-apply the live model, and retry THIS
                     // batch exactly once; a failure here surfaces and falls
@@ -634,6 +703,8 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 this.session.sendSessionEvent({ type: 'ready' })
             }
             } finally {
+                this.processingBatch = false
+                this.approvals.endTurn()
                 if (!batchSettled) {
                     this.session.queue.releaseBatch(batch)
                 }
@@ -677,6 +748,17 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         try {
             await backend.initialize()
             const resumeSessionId = this.session.sessionId
+            const strict = process.env.HAPI_NATIVE_HANDOFF === '1' && Boolean(resumeSessionId)
+            if (strict && !backend.supportsSessionResume()) throw new Error('Cannot resume this DSH profile safely')
+            if (this.requiredResumeId && (resumeSessionId !== this.requiredResumeId || !backend.supportsSessionResume())) {
+                throw new Error('Cannot resume the original DSH session after changing permissions')
+            }
+            if (backend.supportsDshSteering()) {
+                this.session.client.updateAgentState(state => ({ ...state, steeringActive: false }))
+                if (resumeSessionId && !backend.supportsSessionResume()) {
+                    throw new Error('DSH steering worker cannot resume the existing session')
+                }
+            }
             if (resumeSessionId && backend.supportsSessionResume()) {
                 try {
                     acpSessionId = await backend.resumeSession({
@@ -688,8 +770,14 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                         // so a respawn after a child death resumes cleanly.
                         mcpServers: this.acpMcpServers
                     })
+                    if (strict && acpSessionId !== resumeSessionId) throw new Error('DSH returned a different session')
+                    if (strict && process.env.HAPI_DSH_SHARED_PROFILE === '1') {
+                        const { replayDsh } = await import('./nativeGap')
+                        await replayDsh(this.session.client, this.session.path, acpSessionId)
+                    }
                     this.messageBuffer.addMessage('DSH session resumed', 'status')
                 } catch (error) {
+                    if (strict || this.requiredResumeId || backend.supportsDshSteering()) throw error
                     // The on-disk dsh session may be gone (cleaned ~/.dsh, version
                     // migration): start fresh instead of stranding the HAPI session.
                     const message = error instanceof Error ? error.message : String(error)
@@ -705,6 +793,15 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                     cwd: this.session.path,
                     mcpServers: this.acpMcpServers
                 })
+            }
+            if (this.requiredResumeId && acpSessionId !== this.requiredResumeId) throw new Error('Unexpected DSH session ID')
+            if (this.requestedSandbox) {
+                const preset = this.requestedSandbox
+                const ack = await backend.sendExtensionRequest<{ applied: boolean; preset: string; approval: string }>(
+                    '_hapi/permission', { sessionId: acpSessionId, preset }, { timeoutMs: 10000 })
+                if (!ack?.applied || ack.preset !== preset || ack.approval !== (preset === 'danger-full-access' ? 'never' : 'ask')) {
+                    throw new Error('DSH did not confirm the requested native permissions')
+                }
             }
             this.acpSessionId = acpSessionId
             // The (re)established session is live: an implicit session end
@@ -768,6 +865,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         }
         readiness.resolve(acpSessionId)
 
+        this.approvals.setSandboxExceptionSupport(backend.supportsDshPermissions())
         this.permissionHandler = new AcpPermissionHandler(
             this.session.client,
             backend,
@@ -779,6 +877,10 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             // DSH_PERMISSION_MODE reaches the server sandbox.
             () => this.session.getPermissionMode(),
             {
+                requiresUser: request => this.approvals.decision(request) === 'ask',
+                requiresOneShot: request => this.approvals.requiresOneShot(request),
+                resolveAutoApproval: request => this.approvals.decision(request) === 'once' ? 'approved' : null,
+                autoApproveOnce: true,
                 // Permission 'abort' decisions cancel through the backend
                 // directly and never enter handleAbort: arm the implicit-end
                 // detector for that cancel, mirroring handleAbort.
@@ -840,14 +942,16 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
      * Throws when re-establishment fails; `this.backend` is then null so the
      * next message starts a fresh attempt instead of reusing the corpse.
      */
-    private async respawnBackend(): Promise<void> {
+    private async respawnBackend(changingPermissions = false): Promise<void> {
         if (this.respawnInProgress) {
             throw new Error('DSH reconnect already in progress')
         }
         this.respawnInProgress = true
         try {
-            this.session.sendSessionEvent({ type: 'message', message: 'DSH connection lost; reconnecting…' })
-            this.messageBuffer.addMessage('DSH connection lost; reconnecting…', 'status')
+            if (!changingPermissions) {
+                this.session.sendSessionEvent({ type: 'message', message: 'DSH connection lost; reconnecting…' })
+                this.messageBuffer.addMessage('DSH connection lost; reconnecting…', 'status')
+            }
             const deadBackend = this.backend
             const deadPermissionHandler = this.permissionHandler
             // Detach everything bound to the dead backend BEFORE rebuilding so
@@ -869,7 +973,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 logger.debug('[dsh-acp] permission cancelAll during reconnect failed', error)
             }
             try {
-                await deadBackend?.disconnect()
+                await deadBackend?.disconnect(changingPermissions ? { waitForTransport: true } : undefined)
             } catch (error) {
                 logger.debug('[dsh-acp] disconnect of dead backend failed', error)
             }
@@ -902,6 +1006,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
     }
 
     protected async cleanup(): Promise<void> {
+        await this.steering?.drain()
         this.clearAbortHandlers(this.session.client.rpcHandlerManager)
         await this.permissionHandler?.cancelAll('Session ended')
         this.permissionHandler = null
@@ -914,6 +1019,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
     }
 
     private handleAgentMessage(message: AgentMessage): void {
+        this.approvals.observe(message)
         const converted = convertAgentMessage(message)
         if (converted) this.session.sendAgentMessage(converted)
 
@@ -1086,6 +1192,11 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
     }
 
     private async handleAbort(leavingRemote = false): Promise<void> {
+        // Archive and native handoff also tear down an idle worker. Capture
+        // activity before cancelPrompt can settle the turn and clear its state.
+        const reportAbort = !leavingRemote || this.processingBatch || this.session.thinking ||
+            this.session.queue.size() > 0 || this.approvals.hasTools || this.permissionHandler?.hasPendingRequests()
+        this.steering?.close()
         // Bump first, synchronously: the respawn branch compares generations
         // around its resume/new-session `await`s to detect aborts that land
         // inside that window.
@@ -1118,9 +1229,9 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 this.session.queue.reset()
             }
         }
-        this.session.sendSessionEvent({ type: 'message', message: 'Session aborted' })
+        if (reportAbort) this.session.sendSessionEvent({ type: 'message', message: 'Session aborted' })
         this.session.onThinkingChange(false)
-        this.messageBuffer.addMessage('Turn aborted', 'status')
+        if (reportAbort) this.messageBuffer.addMessage('Turn aborted', 'status')
     }
 
     private async handleExitFromUi(): Promise<void> {

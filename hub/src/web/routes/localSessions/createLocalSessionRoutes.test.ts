@@ -4,7 +4,7 @@ import type { LocalTranscript, LocalTranscriptSummary } from '@hapi/protocol/loc
 import type { Machine, SyncEngine } from '../../../sync/syncEngine'
 import type { WebAppEnv } from '../../middleware/auth'
 import { Store } from '../../../store'
-import { CLAUDE_LOCAL_SESSION_SOURCE, CODEX_LOCAL_SESSION_SOURCE, OPENCODE_LOCAL_SESSION_SOURCE, PI_LOCAL_SESSION_SOURCE } from './sources'
+import { CLAUDE_LOCAL_SESSION_SOURCE, CODEX_LOCAL_SESSION_SOURCE, DSH_LOCAL_SESSION_SOURCE, OPENCODE_LOCAL_SESSION_SOURCE, PI_LOCAL_SESSION_SOURCE } from './sources'
 import { createLocalSessionRoutes } from './createLocalSessionRoutes'
 import { fetchLocalTranscriptSummaries, fetchLocalTranscriptsByIds } from './fetchLocalTranscripts'
 
@@ -114,6 +114,68 @@ describe('generic local session routes', () => {
         for (const store of stores.splice(0)) store.close()
     })
 
+    it('requires one explicit online DSH runner and one native ID without fallback', async () => {
+        const { app, calls, store } = harness({ sources: [DSH_LOCAL_SESSION_SOURCE] })
+        stores.push(store)
+        expect((await app.request('/api/dsh/sessions')).status).toBe(400)
+        expect((await app.request('/api/dsh/sessions?machineId=offline')).status).toBe(503)
+        const post = (body: object) => app.request('/api/dsh/import-sessions', {
+            method: 'POST', body: JSON.stringify(body)
+        })
+        expect((await post({ sessionIds: ['a'] })).status).toBe(400)
+        expect((await post({ machineId: 'm-1', sessionIds: ['a', 'b'] })).status).toBe(400)
+        expect((await post({ machineId: 'elsewhere', sessionIds: ['a'] })).status).toBe(503)
+        expect(calls).toHaveLength(0)
+        // A runner returning the wrong flavor must not become a DSH session.
+        expect((await post({ machineId: 'm-1', sessionIds: ['pi-1'] })).status).toBe(503)
+        expect(store.sessions.getSessionsByNamespace('default')).toHaveLength(0)
+    })
+
+    it('imports DSH once on the chosen runner and refuses active or relocated targets', async () => {
+        const id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+        const summary: LocalTranscriptSummary = {
+            flavor: 'dsh', id, title: 'test', file: '/data/session.v4.jsonl.zstd', cwd: '/tmp/project', modifiedAt: 1
+        }
+        const transcript: LocalTranscript = {
+            ...summary, messages: [{ ...piTranscript().messages[0], id: 'dsh:' + id + ':1', anchor: '1' }]
+        }
+        const { app, store, engine, appliedConfigs } = harness({
+            sources: [DSH_LOCAL_SESSION_SOURCE], onlineMachines: [machine('first'), machine('selected')],
+            summaries: [summary], transcripts: [transcript]
+        })
+        stores.push(store)
+        const post = async (extra = {}) => {
+            const response = await app.request('/api/dsh/import-sessions', { method: 'POST',
+                body: JSON.stringify({ machineId: 'selected', sessionIds: [id], ...extra }) })
+            return (await response.json() as { results: Array<{ hapiSessionId: string }> }).results[0]
+        }
+        const live = engine.getSessionsByNamespace
+        engine.getSessionsByNamespace = () => [{
+            id: 'live-only', active: true, updatedAt: 1,
+            metadata: { flavor: 'dsh', machineId: 'selected', dshSessionId: id, path: summary.cwd }
+        }] as ReturnType<SyncEngine['getSessionsByNamespace']>
+        expect(await post()).toMatchObject({ error: { code: 'session_active' } })
+        expect(store.sessions.getSessionsByNamespace('default')).toHaveLength(0)
+        engine.getSessionsByNamespace = live
+        const result = await post()
+        expect(result).toMatchObject({ action: 'created', appended: 1, dshSessionId: id })
+        const sid = result.hapiSessionId
+        expect(store.sessions.getSessionByNamespace(sid, 'default')?.metadata).toMatchObject({
+            flavor: 'dsh', machineId: 'selected', dshSessionId: id, path: summary.cwd,
+            lifecycleState: 'archived', dshImportedAt: expect.any(Number)
+        })
+        const list = await app.request('/api/dsh/sessions?machineId=selected')
+        expect(await list.json()).toMatchObject({ machineId: 'selected', sessions: [{ id, hapiSessionId: sid }] })
+        expect(await post()).toMatchObject({ action: 'unchanged', appended: 0, hapiSessionId: sid })
+        store.sessions.setSessionActive(sid, true, Date.now(), 'default')
+        expect(await post({ model: 'other' })).toMatchObject({ error: { code: 'session_active' } })
+        expect(appliedConfigs).toHaveLength(0)
+        store.sessions.setSessionActive(sid, false, Date.now(), 'default')
+        transcript.cwd = '/tmp/changed'
+        expect(await post()).toMatchObject({ error: { code: 'transcript_diverged' } })
+        expect(store.messages.getAllMessages(sid)).toHaveLength(1)
+    })
+
     it('lists Pi summaries with flattened extra fields and no flavor/launch keys', async () => {
         const { app } = harness()
         const response = await app.request('/api/pi/sessions')
@@ -146,7 +208,7 @@ describe('generic local session routes', () => {
     })
 
     it('does not annotate contentPrefix lists with hapiSessionId', async () => {
-        const { app, store } = harness()
+        const { app, store } = harness({ summaries: [{ ...piSummary(), id: 'thread-1', flavor: 'codex' }] })
         store.sessions.getOrCreateSession('tag-codex', {
             flavor: 'codex',
             codexSessionId: 'thread-1',

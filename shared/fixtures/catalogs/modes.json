@@ -135,7 +135,18 @@
                 "tone": "danger"
             }
         ],
-        "dsh": [],
+        "dsh": [
+            {
+                "label": "Default",
+                "mode": "default",
+                "tone": "neutral"
+            },
+            {
+                "label": "Safe Yolo",
+                "mode": "safe-yolo",
+                "tone": "warning"
+            }
+        ],
         "gemini": [
             {
                 "label": "Default",

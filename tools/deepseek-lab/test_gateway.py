@@ -1,6 +1,7 @@
 import json
 import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.request import Request, build_opener, ProxyHandler
 from uuid import uuid4
@@ -9,6 +10,57 @@ from bridge import Bridge, BridgeError, MODEL, events
 
 
 class GatewayTests(unittest.TestCase):
+    def test_model_mismatch_and_disconnected_reply_release_the_lane_without_replay(self):
+        attempts = []
+
+        class Upstream(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(dict(model=MODEL, status='ok', warming=False,
+                    max_batch_size=3, live=dict(waiting=0, connections=0, decode_tokens_per_second=0,
+                                                 prefill_tokens_per_second=0))).encode())
+
+            def do_POST(self):
+                attempts.append(self.rfile.read(int(self.headers['Content-Length'])))
+                self.send_response(200)
+                if len(attempts) == 2:
+                    self.send_header('Content-Length', '4096')
+                    self.end_headers()
+                    self.wfile.write(b'{"choices":[{"message":{"content":"partial')
+                    self.close_connection = True
+                    return
+                self.end_headers()
+                model = 'unexpected' if len(attempts) == 1 else MODEL
+                self.wfile.write(json.dumps(dict(model=model, choices=[dict(finish_reason='stop',
+                    message=dict(content='complete reply'))])).encode())
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), Upstream) as upstream, \
+                Bridge(f'http://127.0.0.1:{upstream.server_port}') as bridge:
+            for server in (upstream, bridge):
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+            body = dict(model=MODEL, input=[dict(role='user', content='synthetic prompt')])
+            request = Request(f'http://127.0.0.1:{bridge.server_port}/v1/responses',
+                              json.dumps(body).encode(), {'Authorization': 'Bearer ' + bridge.secret})
+            client = build_opener(ProxyHandler({}))
+            try:
+                for expected in (1, 2):
+                    with self.assertRaises(HTTPError) as error:
+                        client.open(request, timeout=5)
+                    failed = error.exception.read()
+                    self.assertNotIn(b'partial', failed)
+                    self.assertNotIn(b'response.completed', failed)
+                    self.assertEqual(len(attempts), expected)
+                with client.open(request, timeout=5) as response:
+                    self.assertIn(b'response.completed', response.read())
+                self.assertEqual(len(attempts), 3)
+            finally:
+                bridge.shutdown()
+                upstream.shutdown()
+
     def test_rejects_partial_and_invalid_calls_before_emitting_any_events(self):
         good = dict(id='a', function=dict(name='exec_command', arguments='{}'))
         for code, finish, calls in [

@@ -64,8 +64,12 @@ export function addImportedMessage(
     ).get(sessionId, localId) as DbMessageRow | undefined
     if (existing) {
         const message = toStoredMessage(existing)
-        const canonicalContent = truncateOversizedMessageContent(content)
-        if (!isDeepStrictEqual(message.content, canonicalContent)) throw new ImportedMessageConflictError(localId)
+        // Pre-upgrade agent rows may contain a truncated representation. Never
+        // compare two new full messages using just their matching start and end.
+        if (!isDeepStrictEqual(message.content, content)
+            && !isDeepStrictEqual(message.content, truncateOversizedMessageContent(content))) {
+            throw new ImportedMessageConflictError(localId)
+        }
         return { message, inserted: false }
     }
 
@@ -77,7 +81,7 @@ export function addImportedMessage(
             'SELECT COALESCE(MAX(seq), 0) + 1 AS nextSeq FROM messages WHERE session_id = ?'
         ).get(sessionId) as { nextSeq: number }
         const id = randomUUID()
-        const canonicalContent = truncateOversizedMessageContent(content)
+        const canonicalContent = content
         prepareCached(db, `
             INSERT INTO messages (
                 id, session_id, content, created_at, seq, local_id, invoked_at, scheduled_at
@@ -170,7 +174,7 @@ export function addMessage(
     const msgSeq = msgSeqRow.nextSeq
 
     const id = randomUUID()
-    const canonicalContent = truncateOversizedMessageContent(content)
+    const canonicalContent = content
     const encoded = encodeMessageContent(canonicalContent)
 
     // Messages without a localId have no ack path (markMessagesInvoked matches by localId).
@@ -640,7 +644,7 @@ export function getLiveToolWork(db: Database, sessionId: string): boolean {
  *  cache-hit path and the tail-scan path so both produce identical rows. */
 function mergeIntoToolCallRow(db: Database, existing: DbMessageRow, content: unknown): UpsertToolCallResult {
     const storedContent = decodeMessageContent(existing.content)
-    const mergedContent = truncateOversizedMessageContent(mergeToolCallContent(storedContent, content))
+    const mergedContent = mergeToolCallContent(storedContent, content)
     // A re-emitted tick that changes nothing must not rewrite the row:
     // only observable content changes touch the database.
     if (isDeepStrictEqual(mergedContent, storedContent)) {
@@ -677,7 +681,7 @@ export function upsertToolCallMessage(
             return { message: addMessage(db, sessionId, content, localId, undefined, createdAt), updated: false }
         }
         const storedContent = decodeMessageContent(existing.content)
-        const mergedContent = truncateOversizedMessageContent(mergeToolCallContent(storedContent, content))
+        const mergedContent = mergeToolCallContent(storedContent, content)
         // A re-emitted tick that changes nothing must not rewrite the row:
         // only observable content changes touch the database.
         if (isDeepStrictEqual(mergedContent, storedContent)) {
@@ -702,7 +706,7 @@ export function syncNativeQueuedMessage(db: Database, sessionId: string, localId
         // Native text edits must not erase Web attachments or origin metadata.
         const prior = z.object({ role: z.literal('user'), content: z.object({ type: z.literal('text') }).passthrough() }).passthrough().safeParse(message.content)
         const content = prior.success ? { ...prior.data, content: { ...prior.data.content, text } } : initial
-        const encoded = encodeMessageContent(truncateOversizedMessageContent(content))
+        const encoded = encodeMessageContent(content)
         prepareCached(db, 'UPDATE messages SET content = ? WHERE session_id = ? AND local_id = ? AND invoked_at IS NULL')
             .run(encoded, sessionId, localId)
         return { ...message, content }

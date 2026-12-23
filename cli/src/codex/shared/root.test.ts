@@ -68,7 +68,7 @@ afterEach(async () => {
     finally { vi.useRealTimers(); }
 });
 
-async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; create?: RootHost['create'];
+async function fixture(opts?: { releaseNative?: RootHost['releaseNative']; hubArchived?: boolean; end?: RootHost['end']; create?: RootHost['create'];
     attached?: boolean; beforeSubscribe?: RootHost['beforeSubscribe']; validateHistory?: RootHost['validateHistory']; initialState?: AgentState;
     resumeSettings?: Record<string, unknown>; metadata?: Partial<Metadata>; turns?: NativeTurn[]; metadataFlushed?: boolean }) {
     const directory = await mkdtemp(join(tmpdir(), 'hapi-shared-root-'));
@@ -87,7 +87,7 @@ async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; cr
     const sessionReady = vi.fn();
     const hubArchivedListeners: Array<() => void> = [];
     const session = {
-        sessionId: 'sid', getMetadata: () => metadata,
+        sessionId: 'sid', getMetadata: () => metadata, getAgentStateSnapshot: () => state,
         hubArchived: opts?.hubArchived ?? false,
         updateMetadata: (fn: (value: Metadata) => Metadata) => { metadata = fn(metadata); },
         updateAgentState: updateState, keepAlive() {},
@@ -107,7 +107,7 @@ async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; cr
     const root = new SharedCodexRoot({ session, sessionInfo: { agentState: state }, workingDirectory: directory } as SessionBootstrapResult, {
         directory, generation: 'test', endpoint: 'mock', settingsFor: () => undefined,
         create: opts?.create ?? (async () => { throw new Error('Unexpected root creation'); }),
-        attached: opts?.attached, beforeSubscribe: opts?.beforeSubscribe, validateHistory: opts?.validateHistory,
+        releaseNative: opts?.releaseNative, attached: opts?.attached, beforeSubscribe: opts?.beforeSubscribe, validateHistory: opts?.validateHistory,
         end
     } satisfies RootHost);
     cleanups.push(async () => { await root.close(false); await rm(directory, { recursive: true, force: true }); });
@@ -159,6 +159,52 @@ it.each([['completed'], ['completed', 'failed'], ['failed', 'completed']])(
     f.native.notify('turn/started', { threadId: 'child', turn: { id: 'next-turn', status: 'inProgress' } });
     await f.drain();
     expect(f.send.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'agent-run-update', status: 'running' });
+});
+
+describe('native handoff admission', () => {
+    it('checks the HAPI turn and catches rewritten history before projecting a desktop reply', async () => {
+        vi.stubEnv('HAPI_NATIVE_HANDOFF', '1');
+        const turn = { id: 'last', status: 'completed', items: [{ id: 'a', type: 'agentMessage', text: 'HAPI draft' }] };
+        const f = await fixture({ turns: [turn] });
+        await f.root.activate();
+        await f.root.checkpointNativeRelease();
+        f.native.thread.turns.push({ id: 'desktop', status: 'completed', items: [] });
+        expect((await f.root.readThread()).turns).toHaveLength(2);
+        f.native.thread.turns[0] = { ...turn, items: [{ ...turn.items[0], text: 'replacement' }] };
+        await expect(f.root.readThread()).rejects.toThrow('turn changed');
+        f.native.thread.turns.shift();
+        await expect(f.root.readThread()).rejects.toThrow('history changed');
+    });
+    it('blocks release if the engine has already advanced beyond the HAPI turn', async () => {
+        const f = await fixture({ turns: [{ id: 'hapi', status: 'completed', items: [] }] });
+        await f.root.activate();
+        f.native.thread.turns.push({ id: 'newer', status: 'completed', items: [] });
+        await expect(f.root.checkpointNativeRelease()).rejects.toThrow('latest HAPI turn');
+    });
+    it('checks worker identity and releases without invoking the archive handler', async () => {
+        vi.stubEnv('HAPI_NATIVE_HANDOFF', '1');
+        const releaseNative = vi.fn(async () => true);
+        const end = vi.fn(async () => {});
+        const f = await fixture({ releaseNative, end });
+        await f.root.activate();
+        const release = f.rpc.get(RPC_METHODS.NativeRelease)!;
+        const target = { flavor: 'codex', sessionId: 'sid', pid: process.pid, nativeId: 'thread' };
+        expect(await release({ ...target, nativeId: 'other' })).toEqual({ accepted: false });
+        expect(await release({ ...target, pid: process.pid + 1 })).toEqual({ accepted: false });
+        expect(await release(target)).toEqual({ accepted: true });
+        expect(releaseNative).toHaveBeenCalledOnce();
+        expect(end).not.toHaveBeenCalled();
+    });
+    it('refuses a native turn even if the hub has not seen it yet', async () => {
+        vi.stubEnv('HAPI_NATIVE_HANDOFF', '1');
+        const releaseNative = vi.fn(async () => true);
+        const f = await fixture({ releaseNative, turns: [{ id: 'busy', status: 'inProgress', items: [] }] });
+        await f.root.activate();
+        const release = f.rpc.get(RPC_METHODS.NativeRelease)!;
+        expect(await release({ flavor: 'codex', sessionId: 'sid', pid: process.pid, nativeId: 'thread' }))
+            .toEqual({ accepted: false });
+        expect(releaseNative).not.toHaveBeenCalled();
+    });
 });
 
 describe('shared root startup collaboration mode', () => {

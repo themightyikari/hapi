@@ -1,3 +1,4 @@
+import { useLocations, isAway, actionLabel, HandoffDialog, LocationBadge } from './NativeHandoff'
 import { useSessionFilesPanel } from '@/components/SessionFilesPanel'
 import { BranchConversationDialog } from '@/components/BranchConversationDialog'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -817,8 +818,10 @@ function SessionChatInner(props: SessionChatProps) {
         setRewindForkFallback(null)
         forkFlow.openFork(localId)
     }, [forkFlow, rewindForkFallback])
-    const sessionInactive = !props.session.active
-    const inactiveCanResume = inactiveSessionCanResume(
+    const locationForHandoff = useLocations(props.api).get(props.session.id)
+    const [deviceOpen, setDeviceOpen] = useState(false)
+    const sessionInactive = !props.session.active || isAway(locationForHandoff)
+    const inactiveCanResume = !isAway(locationForHandoff) && inactiveSessionCanResume(
         props.session,
         props.messages.length,
         props.cursorChatOnDisk
@@ -1203,6 +1206,14 @@ function SessionChatInner(props: SessionChatProps) {
         void queryClient.resetQueries({ queryKey: effortInvalidationKey, exact: true })
     }, [agentFlavor, sessionId, sessionModel, queryClient])
     const controlledByUser = props.session.agentState?.controlledByUser === true && !props.session.metadata?.capabilities?.concurrentClients
+    const canSteer = props.session.active && props.session.thinking && !controlledByUser
+        && hasActiveSteeringTurn(props.session)
+        && Object.keys(props.session.agentState?.requests ?? {}).length === 0
+    // The hub offers new text to the running turn in FIFO order. Existing rows
+    // can still be steered individually, including on older Claude runners.
+    const canSteerNewMessage = canSteer
+        && (agentFlavor !== 'claude' || props.session.metadata?.capabilities?.automaticSteer === true)
+        && !props.messages.some(message => message.scheduledAt == null && isQueuedForInvocation(message))
     const codexCollaborationModeSupported = agentFlavor === 'codex' && !controlledByUser
     const codexModelsState = useCodexModels({
         api: props.api,
@@ -1950,9 +1961,14 @@ function SessionChatInner(props: SessionChatProps) {
             props.onRefresh()
         } catch (e) {
             haptic.notification('error')
-            console.error('Failed to set permission mode:', e)
+            addToast?.({
+                title: t('misc.permissionMode'),
+                body: apiErrorMessage(e, t('dialog.error.default')),
+                sessionId: props.session.id,
+                url: `/sessions/${props.session.id}`
+            })
         }
-    }, [setPermissionMode, props.onRefresh, haptic])
+    }, [setPermissionMode, props.onRefresh, haptic, addToast, props.session.id, t])
 
     const handleCollaborationModeChange = useCallback(async (mode: CodexCollaborationMode) => {
         try {
@@ -2326,7 +2342,7 @@ function SessionChatInner(props: SessionChatProps) {
     })
 
     return (
-        <div className="flex h-full min-h-0 flex-col">
+        <div className="chat-workspace flex h-full min-h-0 flex-col">
             <SessionHeader
                 session={props.session}
                 serviceTier={effectiveCodexServiceTier}
@@ -2378,7 +2394,15 @@ function SessionChatInner(props: SessionChatProps) {
                 <TeamPanel teamState={props.session.teamState} />
             )}
 
-            {inactiveBanner ? (
+            {locationForHandoff && locationForHandoff.phase !== 'hapi' ? (
+                <div className="mx-auto flex w-full max-w-content items-center justify-between gap-2 rounded-lg bg-[var(--app-subtle-bg)] p-3">
+                    <LocationBadge loc={locationForHandoff} />
+                    <button type="button" className="text-sm font-medium text-[var(--app-link)]" onClick={() => setDeviceOpen(true)}>
+                        {actionLabel(locationForHandoff)}
+                    </button>
+                    {deviceOpen && <HandoffDialog api={props.api} loc={locationForHandoff} title={getSessionTitle(props.session)} close={() => setDeviceOpen(false)} />}
+                </div>
+            ) : inactiveBanner ? (
                 <div className="mx-auto w-full max-w-content bg-[var(--app-subtle-bg)] p-3 text-center text-sm text-[var(--app-hint)]">
                     {t(inactiveBanner)}
                 </div>
@@ -2606,13 +2630,12 @@ function SessionChatInner(props: SessionChatProps) {
                                     updatePendingSchedule(restored)
                                 }}
                                 deliveryActive={props.session.active && props.session.thinking}
-                                canSteer={props.session.active && props.session.thinking
-                                    && hasActiveSteeringTurn(props.session)
-                                    && !controlledByUser}
+                                canSteer={canSteer}
                             />
                         </div>
 
                         <HappyComposer
+                        canSteer={canSteerNewMessage}
                         focusInputRef={focusComposerRef}
                         key={`composer-${props.session.id}`}
                         sessionId={props.session.id}
@@ -2705,6 +2728,11 @@ function SessionChatInner(props: SessionChatProps) {
                         thinking={props.session.thinking}
                         agentState={props.session.agentState}
                         onPendingRequestClick={locatePendingRequest}
+                        onDshPermissionChange={async change => {
+                            const result = await props.api.setDshPermissions(props.session.id, change)
+                            props.onRefresh()
+                            return result
+                        }}
                         backgroundTaskCount={props.session.backgroundTaskCount}
                         contextSize={reduced.latestUsage?.contextSize}
                         contextCacheRead={reduced.latestUsage?.cacheRead}

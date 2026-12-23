@@ -22,7 +22,7 @@ import {
  * array here); scrollback comes from ACP resume after prepare/verify.
  */
 
-export const LOCAL_SESSION_FLAVORS = ['codex', 'pi', 'opencode', 'claude', 'cursor'] as const
+export const LOCAL_SESSION_FLAVORS = ['codex', 'pi', 'opencode', 'claude', 'cursor', 'dsh'] as const
 
 export type LocalSessionFlavor = typeof LOCAL_SESSION_FLAVORS[number]
 
@@ -62,6 +62,7 @@ export const LocalTranscriptSummarySchema = z.object({
     lastUserMessage: z.string().nullable().optional(),
     cwd: z.string().nullable().optional(),
     file: z.string().min(1),
+    sizeBytes: z.number().int().nonnegative().optional(),
     modifiedAt: z.number(),
     messageCount: z.number().int().nonnegative().optional(),
     /** Launch hints carried by the source (Pi model/thinkingLevel, OpenCode v2 model). */
@@ -76,6 +77,7 @@ export const LocalTranscriptSummarySchema = z.object({
 export type LocalTranscriptSummary = z.infer<typeof LocalTranscriptSummarySchema>
 
 export const LocalTranscriptSchema = LocalTranscriptSummarySchema.extend({
+    importedTurnIds: z.array(z.string().min(1)).optional(),
     messages: z.array(LocalTranscriptMessageSchema),
     /** Ordered native anchors of the active branch (Pi activeEntryIds). */
     anchorOrder: z.array(z.string().min(1)).optional(),
@@ -118,6 +120,7 @@ function transcriptSummaryBase(parts: {
     cwd?: string | null
     file: string
     modifiedAt: number
+    sizeBytes?: number
     messageCount?: number
     launch?: LocalTranscriptSummary['launch']
     extra?: LocalTranscriptSummary['extra']
@@ -130,6 +133,7 @@ function transcriptSummaryBase(parts: {
         cwd: parts.cwd ?? null,
         file: parts.file,
         modifiedAt: parts.modifiedAt,
+        ...(parts.sizeBytes !== undefined ? { sizeBytes: parts.sizeBytes } : {}),
         ...(parts.messageCount !== undefined ? { messageCount: parts.messageCount } : {}),
         ...(parts.launch ? { launch: parts.launch } : {}),
         ...(parts.extra ? { extra: parts.extra } : {})
@@ -147,6 +151,7 @@ export function codexToTranscriptSummary(session: CodexLocalSessionSummary): Loc
         cwd: session.cwd ?? null,
         file: session.file,
         modifiedAt: session.modifiedAt,
+        sizeBytes: session.sizeBytes,
         extra: {
             originator: session.originator ?? null,
             cliVersion: session.cliVersion ?? null,
@@ -160,6 +165,7 @@ export function codexToTranscriptSummary(session: CodexLocalSessionSummary): Loc
 export function codexToTranscript(session: CodexLocalSessionWithMessages): LocalTranscript {
     return {
         ...codexToTranscriptSummary(session),
+        ...(session.importedTurnIds?.length ? { importedTurnIds: session.importedTurnIds } : {}),
         // No createdAt: Codex transcripts carry no per-record timestamps, so
         // the importer stamps the import time (existing hub behavior).
         messages: session.messages.map((content, index) => ({
@@ -180,6 +186,7 @@ export function claudeToTranscriptSummary(session: ClaudeLocalSessionSummary): L
         cwd: session.cwd ?? null,
         file: session.file,
         modifiedAt: session.modifiedAt,
+        sizeBytes: session.sizeBytes,
         messageCount: session.messageCount
     })
 }

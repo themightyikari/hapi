@@ -27,6 +27,7 @@ export type LocalCodexSessionSummary = {
     lastUserMessage?: string | null
     cwd?: string | null
     file: string
+    sizeBytes?: number
     modifiedAt: number
     originator?: string | null
     cliVersion?: string | null
@@ -36,6 +37,7 @@ export type LocalCodexSessionSummary = {
 }
 
 export type LocalCodexSessionWithMessages = LocalCodexSessionSummary & {
+    importedTurnIds?: string[]
     messages: CodexImportedMessageContent[]
 }
 
@@ -355,6 +357,7 @@ function parseCodexLocalSession(
     let forkedFromId: string | null = null
     let firstUserMessage: string | null = null
     const entries: CodexImportedMessageEntry[] = []
+    const importedTurnIds = new Set<string>()
     let lineageFailed = false
 
     if (includeMessages) {
@@ -369,7 +372,18 @@ function parseCodexLocalSession(
                 lineageFailed = true
             }
         }
+        let started: { id: string; from: number } | undefined
         for (const record of [...inherited, ...records]) {
+            const event = record.type === 'event_msg' ? asRecord(record.payload) : null
+            if (event?.type === 'task_started') {
+                const id = asString(event.turn_id)
+                started = id ? { id, from: entries.length } : undefined
+            } else if (event?.type === 'task_complete' || event?.type === 'turn_aborted') {
+                if (event.type === 'task_complete' && started && event.turn_id === started.id && entries.length > started.from) {
+                    importedTurnIds.add(started.id)
+                }
+                started = undefined
+            }
             const entry = convertCodexRecordToImportedMessage(record)
             if (entry) entries.push(entry)
         }
@@ -406,13 +420,19 @@ function parseCodexLocalSession(
     const changedTitle = getLatestCodexChangedTitle(lines)
     const lastUserMessage = getLatestCodexUserMessage(lines)
     let modifiedAt = Date.now()
-    try { modifiedAt = statSync(filePath).mtimeMs } catch {}
+    let sizeBytes: number | undefined
+    try {
+        const file = statSync(filePath)
+        modifiedAt = file.mtimeMs
+        sizeBytes = file.size
+    } catch {}
     const summary = {
         id: sessionId,
         title: getCodexSessionTitle(cwd, sessionId, sessionIndexTitle, changedTitle, firstUserMessage),
         lastUserMessage,
         cwd,
         file: filePath,
+        sizeBytes,
         modifiedAt,
         originator,
         cliVersion,
@@ -420,7 +440,10 @@ function parseCodexLocalSession(
         threadSource,
         forkedFromId
     }
-    return includeMessages && !lineageFailed ? { ...summary, messages: deduplicateCodexTranscriptMessages(entries) } : summary
+    return includeMessages && !lineageFailed ? {
+        ...summary, messages: deduplicateCodexTranscriptMessages(entries),
+        ...(importedTurnIds.size ? { importedTurnIds: [...importedTurnIds] } : {})
+    } : summary
 }
 
 function listLocalCodexSessions(includeMessages: false, limit?: number): LocalCodexSessionSummary[]

@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { DecryptedMessage } from '@/types/api'
-import { clearMessageWindow, getMessageWindowState, ingestIncomingMessages, markMessagesIndeterminate } from '@/lib/message-window-store'
+import { clearMessageWindow, getMessageWindowState, ingestIncomingMessages, markMessagesDispatching, markMessagesIndeterminate } from '@/lib/message-window-store'
 import { useSteerQueuedMessage } from './useSteerQueuedMessage'
 
 const { addToast } = vi.hoisted(() => ({ addToast: vi.fn() }))
@@ -26,6 +26,25 @@ beforeEach(() => addToast.mockClear())
 afterEach(() => clearMessageWindow(sid))
 
 describe('Steer REST and SSE ordering', () => {
+    it('recovers a missed requeue event when the runner declines after dispatch', async () => {
+        const hook = setup(vi.fn().mockResolvedValue({ status: 'failed', error: 'Decision pending', localId: 'local-id' }),
+            vi.fn().mockResolvedValue({ queuedLocalIds: ['local-id'], invokedLocalMessages: [] }))
+        markMessagesDispatching(sid, ['local-id'])
+        await act(async () => { await hook.result.current.mutateAsync(input) })
+        expect(message().deliveryPending).toBeUndefined()
+        expect(message().deliveryState).toBeUndefined()
+        expect(message().invokedAt).toBeNull()
+        expect(addToast).toHaveBeenCalledOnce()
+    })
+
+    it('holds a row after a lost response when the hub reports an unknown outcome', async () => {
+        const hook = setup(vi.fn().mockRejectedValue(new Error('offline')),
+            vi.fn().mockResolvedValue({ ...pendingState, dispatchingLocalIds: [] }))
+        await act(async () => { await expect(hook.result.current.mutateAsync(input)).rejects.toThrow('offline') })
+        expect(message().deliveryState).toBe('indeterminate')
+        expect(message().deliveryPending).toBeUndefined()
+    })
+
     it('holds an uninvoked row when REST succeeds before any pending SSE', async () => {
         const hook = setup()
         await act(async () => { await hook.result.current.mutateAsync(input) })

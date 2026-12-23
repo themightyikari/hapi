@@ -4,10 +4,10 @@ import { DEFAULT_SESSION_HEADER_METADATA, parseSessionHeaderMetadata } from './u
 describe('parseSessionHeaderMetadata', () => {
     beforeEach(() => localStorage.clear())
 
-    it('preserves the existing header display by default', () => {
+    it('shows the metadata without repetitive labels by default', () => {
         expect(parseSessionHeaderMetadata(null)).toEqual(DEFAULT_SESSION_HEADER_METADATA)
         expect(DEFAULT_SESSION_HEADER_METADATA).toMatchObject({
-            showLabels: true,
+            showLabels: false,
             agent: true,
             project: true,
             model: true,

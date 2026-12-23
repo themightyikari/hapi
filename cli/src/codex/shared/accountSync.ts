@@ -77,16 +77,19 @@ export class CodexAccountSync {
         this.options.notify(value);
     }
 
-    private async allIdle(): Promise<boolean> {
+    // Native handoff needs the same idle check even when sign-in polling is disabled.
+    static async allIdle(client: Rpc, required?: string): Promise<boolean> {
+        let found = !required;
         const seen = new Set<string>();
         let cursor: string | undefined;
         do {
-            const page = object(await this.options.client.request('thread/loaded/list', { cursor }));
+            const page = object(await client.request('thread/loaded/list', { cursor }));
             if (!Array.isArray(page.data) || page.data.some(id => typeof id !== 'string')) return false;
             for (const threadId of page.data as string[]) {
-                const thread = object(object(await this.options.client.request('thread/read', { threadId, includeTurns: false })).thread);
+                if (threadId === required) found = true;
+                const thread = object(object(await client.request('thread/read', { threadId, includeTurns: false })).thread);
                 if (object(thread.status).type !== 'idle') return false;
-                const queue = object(await this.options.client.request('thread/queue/list', { threadId }));
+                const queue = object(await client.request('thread/queue/list', { threadId }));
                 if (!Array.isArray(queue.data) || queue.data.length) return false;
             }
             if (page.nextCursor != null && typeof page.nextCursor !== 'string') return false;
@@ -94,7 +97,7 @@ export class CodexAccountSync {
             if (cursor && (seen.has(cursor) || seen.size >= 100)) return false;
             if (cursor) seen.add(cursor);
         } while (cursor);
-        return true;
+        return found;
     }
 
     private matches(response: unknown, identity: Identity): boolean {
@@ -116,7 +119,7 @@ export class CodexAccountSync {
         const mode = object(object(current).account).type;
         if (mode !== 'chatgpt') return; // Never take over API-key/external-token/host-owned auth.
         if (this.matches(current, identity)) { this.applied = identity.key; return; }
-        if (!this.options.canRefresh() || !await this.allIdle()) { this.notice('deferred'); return; }
+        if (!this.options.canRefresh() || !await CodexAccountSync.allIdle(this.options.client)) { this.notice('deferred'); return; }
         if (this.stopped || !this.options.canRefresh()
             || (await savedCodexIdentity(this.options.home))?.key !== identity.key) return;
         this.retryAt = this.now() + 60_000;

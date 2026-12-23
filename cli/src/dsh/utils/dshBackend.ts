@@ -1,4 +1,7 @@
 import { AcpSdkBackend } from '@/agent/backends/acp'
+import { resolveHapiHomeDir } from '@/configuration'
+import { existsSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
 
 type DshAcpEnvironment = Record<string, string | undefined>
 
@@ -78,6 +81,14 @@ export function createDshBackend(
     env: NodeJS.ProcessEnv = process.env,
     opts: { permissionMode?: string } = {}
 ): AcpSdkBackend {
+    // Opt in for new workers without reloading the runner or changing the global DSH profile.
+    const home = resolveHapiHomeDir(env)
+    const overlay = join(home, 'dsh-steer', 'steer.yml')
+    if (!env.HAPI_DSH_ACP_CONFIG && !env.HAPI_DSH_ACP_COMMAND && !env.HAPI_DSH_ACP_ARGS_JSON &&
+        isAbsolute(home) && existsSync(overlay)) {
+        env = { ...env, HAPI_DSH_ACP_CONFIG: overlay,
+            HAPI_DSH_RUNTIME: env.HAPI_DSH_RUNTIME || join(home, 'dsh-steer', 'runtime') }
+    }
     const { command, args } = resolveDshAcpCommand(env)
     return new AcpSdkBackend({
         command,

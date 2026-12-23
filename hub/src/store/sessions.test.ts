@@ -691,6 +691,21 @@ describe('updateSessionMetadata: protocol resume token preservation', () => {
         store.close()
     })
 
+    it.each([
+        { flavor: 'dsh', dshImportedAt: 123 },
+        { flavor: 'codex', deepSeekArchive: true, deepSeekSourceThreadId: 'source' }
+    ])('keeps import and fork identity across sparse updates for $flavor', (markers) => {
+        const store = makeStore()
+        try {
+            const base = { path: '/tmp/project', host: 'example', flavor: markers.flavor }
+            const s = store.sessions.getOrCreateSession('import', { ...base, ...markers }, null, 'default')
+            expect(store.sessions.updateSessionMetadata(s.id, base, s.metadataVersion, 'default').result).toBe('success')
+            expect(getMetadata(store, s.id)).toMatchObject(markers)
+        } finally {
+            store.close()
+        }
+    })
+
     it('preserves the group leader across sparse metadata updates', () => {
         const store = makeStore()
         const session = store.sessions.getOrCreateSession(

@@ -1,4 +1,6 @@
+export * from './nativeHandoff'
 export * from './peerSpawnDefaults'
+export * from './dshPermissions'
 export * from './scratchlistAttachments'
 export * from './workGraph'
 export * from './apiTypes'

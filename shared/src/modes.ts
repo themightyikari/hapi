@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { AGENT_FLAVORS, getPermissionModesForFlavor } from './flavors'
+import { AGENT_FLAVORS, getLivePermissionModesForFlavor } from './flavors'
 
 // Re-exported for importers of '@hapi/protocol/modes'.
 export {
@@ -108,7 +108,7 @@ export function getCodexCollaborationModeLabel(mode: CodexCollaborationMode): st
 }
 
 export function getPermissionModeOptionsForFlavor(flavor?: string | null): PermissionModeOption[] {
-    return getPermissionModesForFlavor(flavor).map((mode) => ({
+    return getLivePermissionModesForFlavor(flavor).map((mode) => ({
         mode,
         label: getPermissionModeLabel(mode),
         tone: getPermissionModeTone(mode)

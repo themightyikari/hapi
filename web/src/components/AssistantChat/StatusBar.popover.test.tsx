@@ -6,6 +6,21 @@ import { StatusBar } from './StatusBar'
 describe('StatusBar context details popover', () => {
     beforeEach(() => {
         localStorage.clear()
+        localStorage.setItem('hapi-session-header-metadata', JSON.stringify({ showLabels: true }))
+    })
+
+    it('keeps approvals visible with compact effort labels on a DeepSeek Codex fork', () => {
+        localStorage.removeItem('hapi-session-header-metadata')
+        render(
+            <I18nProvider>
+                <StatusBar active thinking={false} agentState={null} agentFlavor="codex"
+                    model="DeepSeek-V4.1-Flash-1214" modelReasoningEffort="high"
+                    permissionMode="read-only" approvals={{ ref: null, open: false, toggle: () => {} }} />
+            </I18nProvider>
+        )
+        expect(screen.queryByText('effort high')).not.toBeInTheDocument()
+        expect(screen.getAllByText('high')).toHaveLength(2)
+        expect(screen.getByRole('button', { name: 'Approvals · Read Only' })).toBeEnabled()
     })
 
     it('keeps stable connection labels in English and offsets the whole left status', () => {

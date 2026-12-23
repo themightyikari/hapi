@@ -411,6 +411,18 @@ describe('contentPrefix match', () => {
         expect(result).toMatchObject({ status: 'ok', targetSessionId: 'hapi-1', deltaStartIndex: 2 })
     })
 
+    it('rejects two full replies with different middles and identical old previews', () => {
+        const reply = (middle: string) => agentContent('x', 'x'.repeat(53000) + middle + 'y'.repeat(15000))
+        const owner = candidate({ metadata: { codexSessionId: NATIVE_ID, machineId: 'm-1' } })
+        const { candidates, getAllMessages } = harness([owner], {
+            'hapi-1': [storedMessage('codex-desktop:thread-1:0', reply('A'))]
+        })
+        expect(matchContentPrefix({
+            candidates, getAllMessages, nativeIdKeys: KEYS, compareKey: codexCompareKey,
+            sourceMachineId: 'm-1', transcript: codexTranscript([reply('B'), userContent('next')])
+        }).status).toBe('transcript_diverged')
+    })
+
     it('matches an oversized agent message against its truncated stored row', () => {
         const huge = 'x'.repeat(70 * 1024)
         const { candidates, getAllMessages } = harness([candidate()], {
@@ -419,9 +431,7 @@ describe('contentPrefix match', () => {
                 storedMessage('codex-desktop:thread-1:1', userContent('next'))
             ]
         })
-        // The store truncates oversized agent payloads at ingest while the
-        // runner transcript arrives in full: the compare key must apply the
-        // same truncation or the re-sync forks a duplicate session.
+        // Older hub versions saved only the beginning and end.
         const result = matchContentPrefix({
             candidates,
             transcript: codexTranscript([agentContent('x', huge), userContent('next'), userContent('newer turn')]),

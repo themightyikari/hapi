@@ -7,7 +7,7 @@ import { bootstrapExistingSession, bootstrapSession } from '@/agent/sessionFacto
 import { registerSessionConfigRpc } from '@/agent/sessionConfigRpc'
 import { getInvokedCwd } from '@/utils/invokedCwd'
 import { logger } from '@/ui/logger'
-import type { AgentState, SessionPermissionMode } from '@/api/types'
+import type { AgentState, Metadata, SessionPermissionMode } from '@/api/types'
 import { DshRemoteLauncher } from './dshRemoteLauncher'
 import { DshSession } from './session'
 import { dshModeForPreference, type DshMode } from './types'
@@ -36,12 +36,21 @@ export async function runDsh(opts: {
         startingMode
     }
 
+    const validateExisting = (prior: Metadata | null | undefined, machine: string) => {
+        if (prior?.dshImportedAt === undefined) return
+        if (prior.flavor !== 'dsh' || !machine || prior.machineId !== machine || prior.path !== workingDirectory ||
+            !prior.dshSessionId || (opts.resumeSessionId !== undefined && opts.resumeSessionId !== prior.dshSessionId) ||
+            process.env.HAPI_NATIVE_HANDOFF !== '1' || process.env.HAPI_DSH_SHARED_PROFILE !== '1') {
+            throw new Error('Imported DSH chats require the original device, project, native session ID and shared profile with handoff enabled.')
+        }
+    }
     const bootstrap = opts.existingSessionId
         ? await bootstrapExistingSession({
             sessionId: opts.existingSessionId,
             flavor: 'dsh',
             startedBy,
             workingDirectory,
+            validateExisting,
             requireMetadataFlush: (prior) => prior?.dshConfirmedNativeId !== undefined
         })
         : await bootstrapSession({
@@ -69,12 +78,14 @@ export async function runDsh(opts: {
         && priorMetadata.machineId.length > 0
         && priorMetadata.machineId === bootstrap.machineId
     )
+    validateExisting(priorMetadata, bootstrap.machineId)
     let boundNativeId: string | null = opts.existingSessionId
         ? (priorMetadata?.dshSessionId ?? null)
         : null
     const canConfirmNativeId = (confirmedId: string): boolean => {
         if (!priorEligibleForExisting) return false
         if (opts.existingSessionId && priorMetadata?.dshSessionId) {
+            if (priorMetadata.dshImportedAt !== undefined) return priorMetadata.dshSessionId === confirmedId
             return priorMetadata.dshConfirmedNativeId?.machineId === bootstrap.machineId
                 && priorMetadata.dshConfirmedNativeId?.sessionId === confirmedId
         }
@@ -123,19 +134,6 @@ export async function runDsh(opts: {
     })
     session.onCancelQueuedMessage((localId) => queue.cancelByLocalId(localId))
 
-    registerSessionConfigRpc({
-        rpcHandlerManager: session.rpcHandlerManager,
-        flavor: 'dsh',
-        modelMode: 'nullable',
-        modelReasoningEffortMode: 'nullable',
-        effortMode: 'ignore',
-        onApply: (config) => {
-            if (config.model !== undefined) currentModel = config.model
-            if (config.modelReasoningEffort !== undefined) currentReasoningEffort = config.modelReasoningEffort
-        },
-        onAfterApply: syncSessionMode
-    })
-
     const lifecycle = createRunnerLifecycle({
         session,
         logTag: 'dsh',
@@ -144,7 +142,18 @@ export async function runDsh(opts: {
     })
     lifecycle.registerProcessHandlers()
     registerKillSessionHandler(session.rpcHandlerManager, lifecycle, session)
-    registerLocalHandoffHandler(session.rpcHandlerManager, lifecycle)
+    registerLocalHandoffHandler(session.rpcHandlerManager, lifecycle, async t => {
+        if (!session.getMetadata()?.startedFromRunner || !await session.flush({ timeoutMs: 5000 })) return false
+        const current = sessionRef.current
+        const idle = () => Boolean(current && current.mode !== 'local' && !current.thinking && current.queue.size() === 0
+            && t.flavor === 'dsh' && t.sessionId === session.sessionId && t.nativeId === current.sessionId
+            && !session.getAgentStateSnapshot()?.steeringActive && !session.getAgentStateSnapshot()?.dshPermissions?.pending
+            && !Object.keys(session.getAgentStateSnapshot()?.requests ?? {}).length)
+        if (!idle()) return false
+        const { checkpointDsh } = await import('./nativeGap')
+        await checkpointDsh(session.sessionId, workingDirectory, t.nativeId)
+        return idle()
+    })
 
     const dshSession = new DshSession({
         api,
@@ -152,7 +161,7 @@ export async function runDsh(opts: {
         path: workingDirectory,
         logPath: logger.getLogPath(),
         model: opts.model,
-        permissionMode: opts.permissionMode as SessionPermissionMode | undefined,
+        permissionMode: (opts.permissionMode ?? 'default') as SessionPermissionMode,
         sessionId: opts.resumeSessionId ?? sessionInfo.metadata?.dshSessionId,
         messageQueue: queue,
         onModeChange: () => {},
@@ -194,6 +203,20 @@ export async function runDsh(opts: {
     })
     sessionRef.current = dshSession
     launcherRef.current = launcher
+
+    registerSessionConfigRpc<'default' | 'safe-yolo'>({
+        rpcHandlerManager: session.rpcHandlerManager,
+        flavor: 'dsh',
+        modelMode: 'nullable',
+        modelReasoningEffortMode: 'nullable',
+        effortMode: 'ignore',
+        onApply: (config) => {
+            if (config.permissionMode !== undefined) dshSession.setApprovalMode(config.permissionMode)
+            if (config.model !== undefined) currentModel = config.model
+            if (config.modelReasoningEffort !== undefined) currentReasoningEffort = config.modelReasoningEffort
+        },
+        onAfterApply: syncSessionMode
+    })
 
     let crashed = false
     try {

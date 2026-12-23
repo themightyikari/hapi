@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { DshPolicySchema, DshPermissionStateSchema } from './dshPermissions'
 import { SessionReadStateSchema } from './sessionReadState'
 import { COPILOT_AGENT_MODES, type CopilotAgentMode } from './copilotModes'
 import { CODEX_COLLABORATION_MODES, PERMISSION_MODES } from './modes'
@@ -222,6 +223,7 @@ export const MetadataSchema = z.object({
     deepSeekSourceThreadId: z.string().optional(),
     deepSeekArchive: z.boolean().optional(),
     deepSeekProgress: z.object({
+        archiveBuildFailed: z.boolean().optional(),
         phase: z.enum(['reading', 'copying', 'verifying', 'syncing', 'failed', 'snapshot', 'indexing', 'catalog', 'integrity']),
         done: z.number().int().nonnegative().optional(), records: z.number().int().nonnegative().optional(),
         turns: z.number().int().nonnegative().optional(), total: z.number().int().positive().optional(),
@@ -276,6 +278,8 @@ export const MetadataSchema = z.object({
     // Native DeepSeek Harness ACP session id. Current DSH ACP profiles
     // resume persisted sessions through the non-standard `session/resume`.
     dshSessionId: z.string().optional(),
+    dshImportedAt: z.number().optional(),
+    dshApproval: z.object({ sessionId: z.string(), policy: DshPolicySchema }).optional(),
     // Per-launch CLI attestation: ACP actually opened this native id on this
     // machine. Reopens and older CLIs drop it, so hub dedup only ever sees an
     // id confirmed for the current launch. A malformed value must not make the
@@ -514,6 +518,7 @@ export const AgentStateCompletedRequestSchema = z.object({
 export type AgentStateCompletedRequest = z.infer<typeof AgentStateCompletedRequestSchema>
 
 export const AgentStateSchema = z.object({
+    dshPermissions: DshPermissionStateSchema.optional(),
     controlledByUser: z.boolean().nullish(),
     // Current actionable shared Codex proposal; content remains in the transcript.
     codexPlanProposalId: z.string().nullish(),
@@ -889,6 +894,9 @@ export const ScratchlistEntriesResponseSchema = z.object({
 export type ScratchlistEntriesResponse = z.infer<typeof ScratchlistEntriesResponseSchema>
 
 export const MachineMetadataSchema = z.object({
+    tailnetDevice: z.string().optional(),
+    nativeHandoff: z.boolean().optional(),
+    guidedHandoff: z.boolean().optional(),
     host: z.string(),
     platform: z.string(),
     happyCliVersion: z.string(),
@@ -937,6 +945,22 @@ export type RunnerState = z.infer<typeof RunnerStateSchema>
 
 export const MachineHealthSchema = z.object({
     collectedAt: z.number(),
+    cpuModel: z.string().max(128).optional(),
+    architecture: z.string().max(32).optional(),
+    corePercent: z.array(z.number().min(0).max(100).nullable()).max(256).optional(),
+    load5m: z.number().nonnegative().optional(),
+    load15m: z.number().nonnegative().optional(),
+    memoryTotalBytes: z.number().positive().optional(),
+    memoryUsedBytes: z.number().nonnegative().optional(),
+    memoryAnonymousBytes: z.number().nonnegative().optional(),
+    memoryWiredBytes: z.number().nonnegative().optional(),
+    memoryCompressedBytes: z.number().nonnegative().optional(),
+    diskCollectedAt: z.number().optional(),
+    recentUsage: z.array(z.object({
+        at: z.number(),
+        cpu: z.number().min(0).max(100).optional(),
+        ram: z.number().min(0).max(100).optional()
+    })).max(46).optional(),
     cpuCount: z.number().int().positive().optional(),
     load1m: z.number().nonnegative().optional(),
     cpuPercent: z.number().min(0).max(100).optional(),

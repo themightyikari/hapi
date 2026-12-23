@@ -4,7 +4,6 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import type { Store, StoredMessage } from '../../store'
-import { truncateOversizedMessageContent } from '../../store/contentCodec'
 import type { SyncEngine } from '../../sync/syncEngine'
 import { collectImportCandidates, type ImportCandidate } from './localSessions/matchContentPrefix'
 
@@ -650,11 +649,7 @@ function normalizeComparableAgentData(value: unknown): unknown {
 }
 
 export function normalizeComparableContent(content: unknown): string | null {
-    // Stored rows are truncated at ingest (contentCodec) while transcript
-    // messages arrive in full; truncation is idempotent, so applying it here
-    // makes both sides of the prefix comparison canonical. Pre-codec stored
-    // rows (never truncated) get normalized the same way.
-    const record = asRecord(truncateOversizedMessageContent(content))
+    const record = asRecord(content)
     if (!record) {
         return null
     }
@@ -686,9 +681,8 @@ export function normalizeComparableContent(content: unknown): string | null {
 
 export function getComparableStoredMessageKey(message: StoredMessage): string {
     // 重复会话合并时优先按标准 user/agent 结构去重；遇到非标准消息再回退到稳定序列化，确保不会遗漏相同内容。
-    // Fallback also truncates so a pre-codec (full) row and a post-codec
-    // (truncated) copy of the same message still dedupe to one key.
-    return normalizeComparableContent(message.content) ?? stableSerialize(truncateOversizedMessageContent(message.content))
+    // Keep a complete reply even if the destination already has a shortened copy.
+    return normalizeComparableContent(message.content) ?? stableSerialize(message.content)
 }
 
 // --- duplicate detection / merge ---------------------------------------------

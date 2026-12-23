@@ -746,6 +746,41 @@ describe('HappyComposer send intent gestures', () => {
         runtime.sentIntents = []
     })
 
+    it.each(['claude', 'codex', 'dsh'])('steers one live %s submission without changing Send', (agentFlavor) => {
+        runtime.sentIntents = []
+        const controls = { current: null as HarnessControls | null }
+        render(<ComposerHarness initialText="Run lint first" piRunning controls={controls}
+            composerOverrides={{ agentFlavor, canSteer: true }} />)
+
+        fireEvent.click(screen.getByRole('button', { name: 'Steer' }))
+        expect(runtime.sentIntents).toEqual(['steer'])
+        expect(input()).toHaveValue('')
+        expect(screen.queryByRole('button', { name: 'Steer' })).toBeNull()
+        act(() => controls.current!.programmaticSetText('Another request'))
+        send()
+        expect(runtime.sentIntents).toEqual(['steer', 'default'])
+    })
+
+    it('only offers immediate text steering while a native turn can accept it', () => {
+        const controls = { current: null as HarnessControls | null }
+        const view = (canSteer: boolean) => <ComposerHarness initialText="Run lint first" piRunning controls={controls}
+            composerOverrides={{ agentFlavor: 'codex', canSteer }} />
+        const { rerender } = render(view(false))
+        const steer = () => screen.queryByRole('button', { name: 'Steer' })
+        expect(steer()).toBeNull()
+        rerender(view(true))
+        expect(steer()).toBeEnabled()
+        fireEvent.click(screen.getByRole('button', { name: 'select schedule' }))
+        expect(steer()).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: 'clear schedule' }))
+        act(() => controls.current!.addAttachment())
+        expect(steer()).toBeNull()
+        act(() => controls.current!.removeAttachments())
+        expect(steer()).toBeEnabled()
+        act(() => controls.current!.programmaticSetText('/compact'))
+        expect(steer()).toBeNull()
+    })
+
     it('ignores Alt/Option+Enter (the old explicit-queue gesture) entirely', () => {
         renderComposer('follow-up', null, true)
 

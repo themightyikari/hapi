@@ -208,6 +208,20 @@ describe('machines routes', () => {
         })
     })
 
+    it('does not inspect an offline runner or a runner outside the namespace', async () => {
+        const inspect = mock(async () => ({ agents: [] }))
+        const engine = {
+            getMachine: (id: string) => createMachine({ id, active: id !== 'offline', namespace: id === 'other' ? 'private' : 'default' }),
+            getAgentAvailability: inspect
+        } as Partial<SyncEngine>
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => { c.set('namespace', 'default'); await next() })
+        app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
+        expect((await app.request('/api/machines/other/agent-availability')).status).toBe(403)
+        expect((await app.request('/api/machines/offline/agent-availability')).status).toBe(503)
+        expect(inspect).not.toHaveBeenCalled()
+    })
+
     it('returns Agent availability and complete path boundary results', async () => {
         const machine = createMachine()
         const engine = {
@@ -216,7 +230,8 @@ describe('machines routes', () => {
             getAgentAvailability: async () => ({
                 agents: [
                     { agent: 'claude' as const, available: false, reason: 'not_found' as const },
-                    { agent: 'codex' as const, available: true }
+                    { agent: 'codex' as const, available: true },
+                    { agent: 'dsh' as const, available: true }
                 ]
             }),
             checkPathsExist: async () => ({
@@ -233,7 +248,8 @@ describe('machines routes', () => {
         expect(await availability.json()).toEqual({
             agents: [
                 { agent: 'claude', available: false, reason: 'not_found' },
-                { agent: 'codex', available: true }
+                { agent: 'codex', available: true },
+                { agent: 'dsh', available: true }
             ]
         })
 

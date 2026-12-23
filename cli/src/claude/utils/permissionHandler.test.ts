@@ -228,48 +228,22 @@ describe('PermissionHandler — canceled request finalization', () => {
 });
 
 describe('PermissionHandler — steer while a request is pending', () => {
-    it('denies the pending question so the turn reaches a tool boundary, without aborting the turn', async () => {
-        const { session, getAgentState } = createFakeSession();
+    it.each(['AskUserQuestion', 'ExitPlanMode'])('reports %s until the user responds', async (name) => {
+        const { session, getAgentState, deliverRpcResponse } = createFakeSession();
         const handler = new PermissionHandler(session);
-
+        const input = name === 'ExitPlanMode' ? {} : { questions: [] };
         handler.onMessage({
             type: 'assistant',
-            message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tc-1', name: 'AskUserQuestion', input: { questions: [] } }] },
+            message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tc-1', name, input }] },
         } as any);
-        const resultPromise = handler.handleToolCall(
-            'AskUserQuestion',
-            { questions: [] },
-            { permissionMode: 'default' } as any,
-            { signal: new AbortController().signal }
-        );
+        const result = handler.handleToolCall(name, input, { permissionMode: 'plan' } as any,
+            { signal: new AbortController().signal });
 
-        handler.denyPendingForSteer();
-
-        await expect(resultPromise).resolves.toMatchObject({ behavior: 'deny' });
-        expect(getAgentState().requests?.['tc-1']).toBeUndefined();
-        expect(getAgentState().completedRequests?.['tc-1']).toMatchObject({ status: 'denied' });
-        expect(handler.isAborted('tc-1')).toBe(false);
-    });
-
-    it('keeps the turn running when the pending request is a plan exit', async () => {
-        const { session } = createFakeSession();
-        const handler = new PermissionHandler(session);
-
-        handler.onMessage({
-            type: 'assistant',
-            message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tc-plan', name: 'ExitPlanMode', input: {} }] },
-        } as any);
-        const resultPromise = handler.handleToolCall(
-            'ExitPlanMode',
-            {},
-            { permissionMode: 'plan' } as any,
-            { signal: new AbortController().signal }
-        );
-
-        handler.denyPendingForSteer();
-
-        await expect(resultPromise).resolves.toMatchObject({ behavior: 'deny' });
-        expect(handler.isAborted('tc-plan')).toBe(false);
+        expect(handler.hasPendingRequests()).toBe(true);
+        expect(getAgentState().requests?.['tc-1']).toBeDefined();
+        await deliverRpcResponse({ id: 'tc-1', approved: false });
+        await expect(result).resolves.toMatchObject({ behavior: 'deny' });
+        expect(handler.hasPendingRequests()).toBe(false);
     });
 });
 

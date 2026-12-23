@@ -73,6 +73,7 @@ type CodexLocalSessionSummary = {
     lastUserMessage?: string | null
     cwd?: string | null
     file: string
+    sizeBytes?: number
     modifiedAt: number
     originator?: string | null
     cliVersion?: string | null
@@ -219,6 +220,7 @@ function toWebCodexSessionSummary(summary: LocalTranscriptSummary): CodexLocalSe
         lastUserMessage: summary.lastUserMessage ?? null,
         cwd: summary.cwd ?? null,
         file: summary.file,
+        sizeBytes: summary.sizeBytes,
         modifiedAt: summary.modifiedAt,
         originator: field('originator'),
         cliVersion: field('cliVersion'),
@@ -651,6 +653,7 @@ export function createCodexDesktopRoutes(options: {
         })
         return c.json({
             ...result,
+            machineId: machine.id,
             codexDesktopRunning: codexStatus.running,
             codexClientAvailable: codexStatus.clientAvailable
         })

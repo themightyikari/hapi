@@ -105,6 +105,27 @@ describe('AcpPermissionHandler auto-approval rules', () => {
         ]
     }
 
+    it('cancels a denial if ACP offers only an allow option', async () => {
+        const { backend, client, request } = setupWithHandler('default', { requiresUser: () => true })
+        const allowOnly = { ...commandRequest, options: commandRequest.options.slice(0, 1) }
+        request(allowOnly)
+        const respond = client.rpcHandlerManager.registerHandler.mock.calls[0]![1]
+        await respond({ id: allowOnly.id, approved: false, decision: 'denied' })
+        expect(backend.respondToPermission).toHaveBeenCalledWith('acp-1', allowOnly, { outcome: 'cancelled' })
+    })
+
+    it.each([true, false])('never persists a sandbox exception (one-shot supported: %s)', async supportsOnce => {
+        const { backend, client, request } = setupWithHandler('default', {
+            requiresUser: () => true, requiresOneShot: () => true
+        })
+        const exception = { ...offersAlways, options: offersAlways.options.filter(o => supportsOnce || o.kind !== 'allow_once') }
+        request(exception)
+        const respond = client.rpcHandlerManager.registerHandler.mock.calls[0]![1]
+        await respond({ id: exception.id, approved: true, decision: 'approved_for_session' })
+        expect(backend.respondToPermission).toHaveBeenCalledWith('acp-1', exception, supportsOnce
+            ? { outcome: 'selected', optionId: 'once' } : { outcome: 'cancelled' })
+    })
+
     it('grants an always-approve request for the session by default', async () => {
         const { backend, request } = setup('always-proceed')
 

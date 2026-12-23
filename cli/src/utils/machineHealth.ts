@@ -10,23 +10,11 @@ type CpuTimesSnapshot = {
     total: number
 }
 
-let previousCpuSnapshot: CpuTimesSnapshot | null = null
+let previousCores: CpuTimesSnapshot[] = []
+let recentUsage: NonNullable<MachineHealth['recentUsage']> = []
 
-function sumCpuTimes(): CpuTimesSnapshot | null {
-    const cores = cpus()
-    if (cores.length === 0) {
-        return null
-    }
-
-    let idle = 0
-    let total = 0
-    for (const core of cores) {
-        const times = core.times
-        idle += times.idle
-        total += times.user + times.nice + times.sys + times.idle + times.irq
-    }
-
-    return { idle, total }
+function sumCpuTimes(cores: CpuTimesSnapshot[]): CpuTimesSnapshot {
+    return cores.reduce((a, b) => ({ idle: a.idle + b.idle, total: a.total + b.total }), { idle: 0, total: 0 })
 }
 
 function computeCpuPercent(current: CpuTimesSnapshot, previous: CpuTimesSnapshot): number | undefined {
@@ -116,6 +104,10 @@ function parseVmStatPageSize(vmStat: string): number | undefined {
  * caller falls back to os.freemem() rather than reporting a wrong-but-plausible percent.
  */
 export function readDarwinMemoryUsedPercent(vmStat: string, totalBytes: number): number | undefined {
+    return readDarwinMemory(vmStat, totalBytes)?.memoryPercent
+}
+
+export function readDarwinMemory(vmStat: string, totalBytes: number) {
     if (!totalBytes || totalBytes <= 0) {
         return undefined
     }
@@ -129,15 +121,25 @@ export function readDarwinMemoryUsedPercent(vmStat: string, totalBytes: number):
     }
 
     const used = (anonymous + wired + compressor) * pageSize
-    return Math.max(0, Math.min(100, Math.round((used / totalBytes) * 100)))
+    return {
+        memoryAnonymousBytes: anonymous * pageSize,
+        memoryWiredBytes: wired * pageSize,
+        memoryCompressedBytes: compressor * pageSize,
+        memoryUsedBytes: Math.min(totalBytes, used),
+        memoryPercent: Math.max(0, Math.min(100, Math.round((used / totalBytes) * 100)))
+    }
 }
 
-function computeMemoryPercent(): number | undefined {
+function computeMemory(total: number): Partial<MachineHealth> {
+    if (total <= 0) return {}
     if (platform() === 'linux') {
         try {
-            const fromProc = readLinuxMemoryUsedPercent(readFileSync('/proc/meminfo', 'utf8'))
+            const meminfo = readFileSync('/proc/meminfo', 'utf8')
+            const fromProc = readLinuxMemoryUsedPercent(meminfo)
             if (fromProc !== undefined) {
-                return fromProc
+                const available = parseMeminfoKbValue(meminfo, 'MemAvailable')
+                return { memoryPercent: fromProc, memoryUsedBytes: available === undefined
+                    ? undefined : Math.max(0, total - available) }
             }
         } catch {
             // fall through to os.freemem()
@@ -147,7 +149,7 @@ function computeMemoryPercent(): number | undefined {
     if (platform() === 'darwin') {
         try {
             const vmStat = execSync('vm_stat', { encoding: 'utf8', timeout: 1000 })
-            const fromVmStat = readDarwinMemoryUsedPercent(vmStat, totalmem())
+            const fromVmStat = readDarwinMemory(vmStat, total)
             if (fromVmStat !== undefined) {
                 return fromVmStat
             }
@@ -156,13 +158,8 @@ function computeMemoryPercent(): number | undefined {
         }
     }
 
-    const total = totalmem()
-    if (total <= 0) {
-        return undefined
-    }
-
-    const used = total - freemem()
-    return Math.max(0, Math.min(100, Math.round((used / total) * 100)))
+    const used = Math.max(0, total - freemem())
+    return { memoryUsedBytes: used, memoryPercent: Math.min(100, Math.round((used / total) * 100)) }
 }
 
 function isUnixLikeLoadPlatform(): boolean {
@@ -235,26 +232,37 @@ function computeDiskUsage(): DiskUsage | undefined {
 
 export function collectMachineHealth(now: number = Date.now()): MachineHealth {
     const cpuCount = availableParallelism()
-    const memoryPercent = computeMemoryPercent()
+    const memoryTotalBytes = totalmem()
+    const memory = computeMemory(memoryTotalBytes)
     const uptimeSeconds = computeUptimeSeconds()
-    const load1m = isUnixLikeLoadPlatform() ? loadavg()[0] : undefined
+    const [load1m, load5m, load15m] = isUnixLikeLoadPlatform() ? loadavg() : []
     const disk = computeDiskUsage()
 
-    const cpuSnapshot = sumCpuTimes()
-    let cpuPercent: number | undefined
-    if (cpuSnapshot && previousCpuSnapshot) {
-        cpuPercent = computeCpuPercent(cpuSnapshot, previousCpuSnapshot)
-    }
-    if (cpuSnapshot) {
-        previousCpuSnapshot = cpuSnapshot
-    }
+    const processors = cpus()
+    const cores = processors.map(({ times: t }) => ({
+        idle: t.idle, total: t.user + t.sys + t.nice + t.irq + t.idle
+    }))
+    const comparable = cores.length > 0 && previousCores.length === cores.length
+    const cpuPercent = comparable ? computeCpuPercent(sumCpuTimes(cores), sumCpuTimes(previousCores)) : undefined
+    const corePercent = comparable && cores.length <= 256
+        ? cores.map((core, i) => computeCpuPercent(core, previousCores[i]) ?? null) : undefined
+    previousCores = cores
+    // Bound history to 15 minutes at the runner's existing 20-second heartbeat.
+    recentUsage = recentUsage.filter(s => s.at >= now - 900_000 && s.at < now - 1000).slice(-45)
+    recentUsage.push({ at: now, cpu: cpuPercent, ram: memory.memoryPercent })
 
     const health = {
         collectedAt: now,
         cpuCount,
-        ...(load1m !== undefined ? { load1m } : {}),
+        ...(load1m !== undefined ? { load1m, load5m, load15m } : {}),
+        cpuModel: processors[0]?.model?.trim().slice(0, 128),
+        architecture: process.arch,
+        corePercent,
+        recentUsage,
         ...(cpuPercent !== undefined ? { cpuPercent } : {}),
-        ...(memoryPercent !== undefined ? { memoryPercent } : {}),
+        ...(memoryTotalBytes > 0 ? { memoryTotalBytes } : {}),
+        ...memory,
+        ...(disk ? { diskCollectedAt: latestDiskUsage?.at } : {}),
         ...(uptimeSeconds !== undefined ? { uptimeSeconds } : {}),
         ...(disk ?? {})
     }
@@ -268,7 +276,8 @@ export function collectMachineHealth(now: number = Date.now()): MachineHealth {
 
 /** Test helper */
 export function resetMachineHealthSamplerForTests(): void {
-    previousCpuSnapshot = null
+    previousCores = []
+    recentUsage = []
     latestDiskUsage = null
     diskUsageRefresh = null
 }

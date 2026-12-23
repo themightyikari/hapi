@@ -232,6 +232,20 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
             });
         const root = new SharedCodexRoot(bootstrap, { deepSeekFork, directory: join(runtimeDirectory(), 'queues'), generation: id, endpoint: upstream, token: upstreamToken,
             requestActivity: accountSync ? work => accountSync.activity(work) : undefined,
+            releaseNative: async current => {
+                // Only a dedicated, runner-owned engine may be suspended. Never archive a native thread.
+                const safe = () => options.startedBy === 'runner' && !stopping && !reconnectingControl
+                    && prepared.size === 1 && roots.size === 1 && roots.get(current.threadId) === current
+                    && !gateway?.hasConnections() && !operations.size && !ending.size && !reservations.size
+                    && current.readyForNativeRelease();
+                if (!safe() || !await CodexAccountSync.allIdle(control, current.threadId) || !safe()) return false;
+                await current.checkpointNativeRelease();
+                if (!await current.session.flush({ timeoutMs: 5000 }) || !safe()) return false;
+                // shutdown() closes admission synchronously before its first await.
+                // root.suspend waits for this control to finish before closing the session.
+                void shutdown();
+                return true;
+            },
             settingsFor: threadId => nativeSettings.get(threadId), create, end });
         prepared.add(root);
         try { assertRunning(); await root.prepare(); assertRunning(); return root; }
@@ -294,10 +308,12 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
             lastReport = Date.now();
             root.session.updateMetadata(m => ({ ...m, deepSeekProgress: { phase, turns, total, error } }));
         };
+        let buildingArchive = Boolean(snapshot);
         try {
             const archive = snapshot ? await buildArchive(snapshot, root.session.sessionId, progress => {
                 root.session.updateMetadata(m => ({ ...m, deepSeekProgress: progress }));
             }) : undefined;
+            buildingArchive = false;
             let original: string[] | undefined;
             if (sourceId) {
                 report('reading');
@@ -338,6 +354,7 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
         } catch (error) {
             if (snapshot) {
                 root.session.updateMetadata(m => ({ ...m, deepSeekProgress: { phase: 'failed',
+                    archiveBuildFailed: buildingArchive,
                     error: 'Could not verify the searchable copy. Your original is unchanged. Check storage, folder permissions and source activity.' } }));
                 await root.session.flushMetadata().catch(() => false);
             }
@@ -525,6 +542,7 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
                 await root.client.request('thread/unarchive', { threadId });
                 response = record(await root.client.request('thread/resume', params));
             }
+            if (record(response.thread).id !== threadId) throw new Error('Codex resumed a different thread. Review ownership.');
             await bind(root, response, false, options);
         } else root = await create('thread/start', { ...launch.threadParams, cwd: launch.cwd }, undefined, options);
         assertRunning();

@@ -73,7 +73,14 @@ describe('auto-approve mode', () => {
 })
 
 describe('new-session form mode source', () => {
-    test('a flavor without modes is managed: no native select and no shared state', () => {
+    test('DSH exposes only reversible approval modes during a chat', () => {
+        expect(getPermissionModesForFlavor('dsh')).toEqual([])
+        expect(getPermissionModeOptionsForFlavor('dsh').map(option => option.mode)).toEqual(['default', 'safe-yolo'])
+        expect(isPermissionModeAllowedForFlavor('yolo', 'dsh')).toBe(false)
+        expect(isPermissionModeAllowedForFlavor('read-only', 'dsh')).toBe(false)
+    })
+
+    test('managed launch permissions have no native select or shared state', () => {
         for (const flavor of ['dsh', 'pi'] as const) {
             expect(usesNativePermissionSelect(flavor)).toBe(false)
             expect(usesSharedPermissionModeState(flavor)).toBe(false)

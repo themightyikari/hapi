@@ -1,3 +1,4 @@
+import { DshPermissionStateSchema, type DshPermissionChange } from '@hapi/protocol'
 import type { AgentFlavor, CodexCollaborationMode, CopilotAgentMode, PermissionMode } from '@hapi/protocol/types'
 import { DEFAULT_RPC_TIMEOUT_MS, getSessionStopPreparationMethod, PERMISSION_REQUEST_NOT_FOUND_MESSAGE, RPC_METHODS, type SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import {
@@ -277,6 +278,14 @@ export class RpcGateway {
         const status = result && typeof result === 'object' ? (result as { status?: unknown }).status : undefined
         if (status === 'stopped' || status === 'already_gone' || status === 'still_alive' || status === 'unknown') return status
         throw new Error('Unexpected stop-session response')
+    }
+
+    async nativeProbe(machineId: string, params: unknown) {
+        return this.machineRpc(machineId, RPC_METHODS.NativeProbe, params, 20_000)
+    }
+
+    async nativeRelease(sessionId: string, params: unknown) {
+        return this.sessionRpc(sessionId, RPC_METHODS.NativeRelease, params, 20_000)
     }
 
     async handoffSessionToLocal(sessionId: string): Promise<void> {
@@ -720,6 +729,14 @@ export class RpcGateway {
 
     async listDshModelsForMachine(machineId: string): Promise<RpcListDshModelsResponse> {
         return await this.machineRpc(machineId, RPC_METHODS.ListDshModelsForMachine, {}, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListDshModelsResponse
+    }
+
+    async setDshPermissions(sessionId: string, change: DshPermissionChange) {
+        const result = await this.sessionRpc(sessionId, RPC_METHODS.SetDshPermissions, change)
+        if (result && typeof result === 'object' && 'error' in result && !('phase' in result)) {
+            throw new Error(String(result.error))
+        }
+        return DshPermissionStateSchema.parse(result)
     }
 
     async listDshModelsForSession(sessionId: string): Promise<RpcListDshModelsResponse> {

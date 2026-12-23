@@ -581,7 +581,7 @@ describe('markUninvokedImmediateMessages', () => {
 })
 
 describe('content codec integration', () => {
-    it('stores large agent content compressed and returns it truncated on read', () => {
+    it('stores large agent content compressed and returns it intact on read', () => {
         const store = makeStore()
         const session = makeSession(store, 'codec-agent')
         const stdout = 'line\n'.repeat(60_000) // ~300KB, above the truncate limit
@@ -595,11 +595,19 @@ describe('content codec integration', () => {
         expect(read).toHaveLength(1)
 
         const readContent = read[0]!.content as typeof content
-        expect(readContent.content.data.output.stdout.length).toBeLessThan(stdout.length)
-        expect(readContent.content.data.output.stdout).toContain('[hapi: truncated')
+        expect(readContent.content.data.output.stdout).toBe(stdout)
         expect(readContent.content.data.callId).toBe('c1')
         // addMessage's return value matches what a later read sees (SSE broadcast uses it)
         expect(added.content).toEqual(read[0]!.content)
+    })
+
+    it('preserves the middle of a long Unicode assistant reply', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'large-reply')
+        const message = '🐠'.repeat(40000) + 'middle-marker' + '細'.repeat(80000)
+        const content = { role: 'agent', content: { type: 'codex', data: { type: 'message', message } } }
+        expect(store.messages.addMessage(session.id, content).content).toEqual(content)
+        expect(store.messages.getMessages(session.id, 1)[0]?.content).toEqual(content)
     })
 
     it('round-trips large queued user prompts verbatim (delivery path must not truncate)', () => {

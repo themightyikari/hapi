@@ -198,9 +198,6 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 if (!localId) {
                     return { steered: false, error: 'Missing localId' };
                 }
-                // A Hub follow-up default (not the user's Steer button) must
-                // never dismiss an approval or question the user still owes.
-                const automatic = (payload as { automatic?: unknown }).automatic === true;
                 const active = this.steerTarget;
                 if (!active || active.signal.aborted) {
                     return { steered: false, error: 'No active steerable turn' };
@@ -250,7 +247,9 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     return { steered: false, error: 'Active turn changed' };
                 }
 
-                if (automatic && permissionHandler.hasPendingRequests()) {
+                // A decision can open while the dispatch receipt is in flight.
+                // Neither automatic nor explicit steering answers it for the user.
+                if (permissionHandler.hasPendingRequests()) {
                     await restoreQueuedReservation();
                     return { steered: false, error: 'A decision is pending' };
                 }
@@ -262,7 +261,6 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     await restoreQueuedReservation();
                     return { steered: false, error: 'Active turn changed' };
                 }
-                permissionHandler.denyPendingForSteer();
                 void delivery.delivered.then(async (delivered) => {
                     if (delivered) {
                         // Agent output preceding the pickup is already in the

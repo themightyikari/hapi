@@ -1,8 +1,8 @@
 import { logger } from '@/ui/logger'
-import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, mkdtemp, open, rename, rm, type FileHandle } from 'fs/promises'
-import { extname, join, resolve, sep } from 'path'
-import { rmSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { lstat, mkdir, mkdtemp, open, rename, rm, rmdir, writeFile, type FileHandle } from 'fs/promises'
+import { basename, dirname, extname, join, resolve } from 'path'
+import { readFileSync, rmSync } from 'node:fs'
 import type {
     AbortChunkedUploadResponse,
     DeleteUploadResponse,
@@ -19,7 +19,7 @@ import {
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
 import { getErrorMessage, rpcError } from '../rpcResponses'
-import { getHapiBlobsDir } from '@/constants/uploadPaths'
+import { getHapiBlobsDir, uploadHome } from '@/constants/uploadPaths'
 import { MAX_UPLOAD_BYTES } from '../attachmentLimits'
 
 interface UploadFileRequest {
@@ -77,7 +77,6 @@ const uploadDirs = new Map<string, string>()
 const uploadFileIdentities = new Map<string, Map<string, string>>()
 const uploadDirPromises = new Map<string, Promise<string>>()
 const uploadDirCleanupRequested = new Set<string>()
-const retainedUploadDirs = new Set<string>()
 const activeChunkedUploads = new Map<string, ActiveChunkedUpload>()
 let pendingChunkedUploadInits = 0
 let cleanupRegistered = false
@@ -118,8 +117,28 @@ function uploadIdentityKey(identity: UploadFileIdentity): string {
     return `${identity.dev}:${identity.ino}`
 }
 
+// Keep identity records outside the directory shared with the agent.
+function receipt(path: string, sessionKey: string) {
+    const key = createHash('sha256').update(JSON.stringify([sessionKey, resolve(path)])).digest('hex')
+    return join(uploadHome(), 'upload-identities', key)
+}
+
+async function remember(path: string, sessionKey: string, identity: UploadFileIdentity) {
+    const record = receipt(path, sessionKey)
+    await mkdir(dirname(record), { recursive: true, mode: 0o700 })
+    await writeFile(record, uploadIdentityKey(identity), { flag: 'wx', mode: 0o600 })
+    const files = uploadFileIdentities.get(sessionKey) ?? new Map<string, string>()
+    files.set(resolve(path), uploadIdentityKey(identity))
+    uploadFileIdentities.set(sessionKey, files)
+}
+
 export function isAuthorizedUploadFile(path: string, sessionId: string | undefined, identity: UploadFileIdentity): boolean {
-    return uploadFileIdentities.get(getSessionKey(sessionId))?.get(resolve(path)) === uploadIdentityKey(identity)
+    if (!isPathWithinUploadDir(path, sessionId)) return false
+    const key = getSessionKey(sessionId)
+    try {
+        const known = uploadFileIdentities.get(key)?.get(resolve(path)) ?? readFileSync(receipt(path, key), 'utf8')
+        return known === uploadIdentityKey(identity)
+    } catch { return false }
 }
 
 function sanitizeFilename(filename: string): string {
@@ -184,7 +203,7 @@ async function getOrCreateUploadDir(sessionId?: string): Promise<string> {
     const creation = (async () => {
         try {
             const blobsDir = getHapiBlobsDir()
-            await mkdir(blobsDir, { recursive: true })
+            await mkdir(blobsDir, { recursive: true, mode: 0o700 })
             const dir = await mkdtemp(join(blobsDir, `${safeKey}-`))
             if (uploadDirCleanupRequested.has(sessionKey)) {
                 try {
@@ -206,7 +225,6 @@ async function getOrCreateUploadDir(sessionId?: string): Promise<string> {
 
 export async function cleanupUploadDir(sessionId?: string): Promise<void> {
     const sessionKey = getSessionKey(sessionId)
-    retainedUploadDirs.delete(sessionKey)
     uploadDirCleanupRequested.add(sessionKey)
 
     try {
@@ -230,66 +248,40 @@ export async function cleanupUploadDir(sessionId?: string): Promise<void> {
         uploadDirs.delete(sessionKey)
         uploadFileIdentities.delete(sessionKey)
         uploadDirPromises.delete(sessionKey)
-
-        if (!dir) {
-            return
-        }
-
-        try {
-            await rm(dir, { recursive: true, force: true })
-        } catch (error) {
-            logger.debug('Failed to cleanup upload directory:', error)
-        }
+        // Nonrecursive by design. Completed files belong to chat history.
+        if (dir) await rmdir(dir).catch((error: NodeJS.ErrnoException) => {
+            if (!['ENOTEMPTY', 'EEXIST', 'ENOENT'].includes(error.code ?? '')) {
+                logger.debug('Unable to remove empty upload directory', error)
+            }
+        })
     } finally {
         uploadDirCleanupRequested.delete(sessionKey)
     }
 }
 
-/** Pending native input still references these temporary files after suspension.
- * Explicit cleanup still removes them; otherwise normal OS temp cleanup applies. */
-export function preserveUploadDirOnExit(sessionId: string): void {
-    retainedUploadDirs.add(getSessionKey(sessionId))
-}
-
 function cleanupUploadDirsSync(): void {
-    const dirs = Array.from(uploadDirs.entries()).filter(([key]) => !retainedUploadDirs.has(key)).map(([, dir]) => dir)
     pendingChunkedUploadInits = 0
     for (const state of activeChunkedUploads.values()) {
         clearTimeout(state.timer)
         state.aborted = true
-        if (!retainedUploadDirs.has(state.sessionKey)) {
-            void state.handle.close().catch(() => {})
-        }
+        void state.handle.close().catch(() => {})
+        try { rmSync(state.tempPath, { force: true }) } catch { /* Best effort on process exit. */ }
     }
     activeChunkedUploads.clear()
     uploadDirs.clear()
     uploadFileIdentities.clear()
     uploadDirPromises.clear()
     uploadDirCleanupRequested.clear()
-    retainedUploadDirs.clear()
-
-    for (const dir of dirs) {
-        try {
-            rmSync(dir, { recursive: true, force: true })
-        } catch (error) {
-            logger.debug('Failed to cleanup upload directory on exit:', error)
-        }
-    }
 }
 
 export function isPathWithinUploadDir(path: string, sessionId?: string): boolean {
     const sessionKey = getSessionKey(sessionId)
     const resolvedPath = resolve(path)
-    const activeDir = uploadDirs.get(sessionKey)
-    if (activeDir) {
-        const resolvedDir = resolve(activeDir)
-        const dirPrefix = resolvedDir.endsWith(sep) ? resolvedDir : `${resolvedDir}${sep}`
-        return resolvedPath.startsWith(dirPrefix)
-    }
-
+    const parent = dirname(resolvedPath)
     const safeKey = fitFilenameToBytes(sanitizeFilename(sessionKey), 120)
-    const resolvedPrefix = resolve(getHapiBlobsDir(), `${safeKey}-`)
-    return resolvedPath.startsWith(resolvedPrefix)
+    const leaf = basename(parent)
+    return dirname(parent) === resolve(getHapiBlobsDir()) && leaf.startsWith(safeKey + '-')
+        && /^[a-zA-Z0-9]{6}$/.test(leaf.slice(safeKey.length + 1))
 }
 
 function buildUniqueUploadFilename(filename: string, reserveSuffixBytes: number = 0): string {
@@ -344,9 +336,8 @@ export function registerUploadHandlers(
             try {
                 await file.writeFile(buffer)
                 const info = await file.stat()
-                const files = uploadFileIdentities.get(getSessionKey(data.sessionId)) ?? new Map<string, string>()
-                files.set(resolve(filePath), uploadIdentityKey(info))
-                uploadFileIdentities.set(getSessionKey(data.sessionId), files)
+                await file.sync()
+                await remember(filePath, getSessionKey(data.sessionId), info)
             } catch (error) {
                 operationError = error
             }
@@ -381,7 +372,10 @@ export function registerUploadHandlers(
         }
 
         try {
+            const info = await lstat(path)
+            if (!info.isFile() || !isAuthorizedUploadFile(path, data.sessionId, info)) return rpcError('Invalid upload path')
             await rm(path, { force: true })
+            await rm(receipt(path, getSessionKey(data.sessionId)), { force: true })
             uploadFileIdentities.get(getSessionKey(data.sessionId))?.delete(resolve(path))
             return { success: true }
         } catch (error) {
@@ -550,7 +544,7 @@ export function registerUploadHandlers(
         state.busy = true
 
         const finalizeOp = (async (): Promise<UploadFileResponse> => {
-            await state.handle.close()
+            try { await state.handle.sync() } finally { await state.handle.close() }
             await rename(state.tempPath, state.finalPath)
             const info = await lstat(state.finalPath)
             if (!info.isFile() || info.size !== state.totalBytes || state.aborted || uploadDirCleanupRequested.has(sessionKey)) {
@@ -560,9 +554,7 @@ export function registerUploadHandlers(
                 }
                 return rpcUploadError('Upload aborted during finalization', 'upload_conflict')
             }
-            const files = uploadFileIdentities.get(sessionKey) ?? new Map<string, string>()
-            files.set(resolve(state.finalPath), uploadIdentityKey(info))
-            uploadFileIdentities.set(sessionKey, files)
+            await remember(state.finalPath, sessionKey, info)
             logger.debug('Chunked file uploaded successfully:', state.finalPath)
             return { success: true, path: state.finalPath }
         })()

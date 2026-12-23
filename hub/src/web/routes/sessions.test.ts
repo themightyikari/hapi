@@ -73,6 +73,7 @@ function createApp(session: Session, opts?: {
     listCodexModelsForSession?: SyncEngine['listCodexModelsForSession']
     branchConversation?: SyncEngine['branchConversation']
     listDshModelsForSession?: SyncEngine['listDshModelsForSession']
+    setDshPermissions?: SyncEngine['setDshPermissions']
     listPiModelsForSession?: SyncEngine['listPiModelsForSession']
     forkConversation?: SyncEngine['forkConversation']
     forkPreview?: SyncEngine['forkPreview']
@@ -162,6 +163,7 @@ function createApp(session: Session, opts?: {
             success: true,
             models: []
         })),
+        setDshPermissions: opts?.setDshPermissions,
         listDshModelsForSession: opts?.listDshModelsForSession ?? (async () => ({
             success: true,
             models: []
@@ -1789,6 +1791,87 @@ describe('sessions routes', () => {
         expect(applySessionConfigCalls).toEqual([
             ['session-1', { permissionMode: 'plan' }]
         ])
+    })
+
+    it('requires an active DSH chat and explicit confirmation to queue full access', async () => {
+        const calls: string[] = []
+        for (const flavor of ['dsh', 'codex'] as const) {
+            const { app } = createApp(createSession({
+                active: true, thinking: true,
+                metadata: { path: '/tmp/project', host: 'localhost', flavor }
+            }), {
+                setDshPermissions: async (id, change) => {
+                    calls.push(id)
+                    return { revision: 'next', phase: 'waiting', pending: change.policy, current: { mode: 'default' } }
+                }
+            })
+            const post = (payload: unknown) => app.request('/api/sessions/session-1/dsh-permissions', {
+                method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload)
+            })
+            const request = { revision: 'worker1', policy: { mode: 'yolo' } }
+            expect((await post(request)).status).toBe(400)
+            expect((await post({ revision: 'worker1', policy: { mode: 'custom', allow: ['everything'] } })).status).toBe(400)
+            const response = await post({ ...request, confirmFullAccess: true })
+            expect(response.status).toBe(flavor === 'dsh' ? 200 : 400)
+            if (flavor === 'dsh') expect(await response.json()).toMatchObject({ phase: 'waiting' })
+        }
+        expect(calls).toEqual(['session-1'])
+    })
+
+    it('accepts only HAPI approval changes while DSH is thinking', async () => {
+        const { app, applySessionConfigCalls } = createApp(createSession({
+            active: true,
+            thinking: true,
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'dsh' }
+        }))
+        for (const mode of ['safe-yolo', 'default', 'yolo', 'read-only']) {
+            const response = await app.request('/api/sessions/session-1/permission-mode', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ mode })
+            })
+            expect(response.status).toBe(mode === 'default' || mode === 'safe-yolo' ? 200 : 400)
+        }
+        expect(applySessionConfigCalls).toEqual([
+            ['session-1', { permissionMode: 'safe-yolo' }],
+            ['session-1', { permissionMode: 'default' }]
+        ])
+    })
+
+    it('resumes with the saved DSH mode and rejects stale browser overrides', async () => {
+        for (const permissionMode of ['default', 'safe-yolo'] as const) {
+            let resumed = 0
+            const { app } = createApp(createSession({
+                active: false, permissionMode,
+                metadata: { path: '/tmp/project', host: 'localhost', flavor: 'dsh' }
+            }), {
+                resumeSession: async (sessionId, _namespace, opts) => {
+                    expect(opts).toBeUndefined()
+                    resumed++
+                    return { type: 'success', sessionId }
+                }
+            })
+            const resume = (mode: string) => app.request('/api/sessions/session-1/resume', {
+                method: 'POST', headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ permissionMode: mode })
+            })
+            expect((await resume(permissionMode)).status).toBe(200)
+            expect((await resume(permissionMode === 'default' ? 'safe-yolo' : 'default')).status).toBe(409)
+            expect(resumed).toBe(1)
+        }
+    })
+
+    it('keeps an archived DSH read-only preset intact', async () => {
+        const { app, applySessionConfigCalls } = createApp(createSession({
+            active: false, permissionMode: 'read-only',
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'dsh' }
+        }))
+        const response = await app.request('/api/sessions/session-1/permission-mode', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ mode: 'safe-yolo' })
+        })
+        expect(response.status).toBe(409)
+        expect(applySessionConfigCalls).toEqual([])
     })
 
     it('rejects Safe Yolo for Codex', async () => {

@@ -113,8 +113,18 @@ it('preserves a genuine unknown event and explicit resolution after the request 
     expect(view.first.getByRole('button', { name: 'Cancel queued message' })).toBeEnabled()
 })
 
-it.each(['failed', 'network'])('clears request feedback after %s without claiming pickup', async (failure) => {
+it('does not offer a duplicate steer after a lost reply while the hub still reports dispatching', async () => {
     const view = setup()
+    await view.click()
+    await act(async () => view.reject(new Error('offline')))
+    await waitFor(() => expect(isQueuedOperationPending(sid)).toBe(false))
+    expect(view.first.queryByRole('button', { name: 'Steer queued message' })).toBeNull()
+    expect(view.first.getByText('queuedMessages.deliveryPending')).toBeVisible()
+})
+
+it.each(['failed', 'network'])('clears request feedback after %s when the hub confirms the row is queued', async (failure) => {
+    const view = setup()
+    view.getQueuedState.mockResolvedValue({ queuedLocalIds: [localId, 'local-two'], invokedLocalMessages: [] })
     await view.click()
     expect(view.first.getByText('queuedMessages.steerRequesting')).toBeInTheDocument()
     if (failure === 'failed') {

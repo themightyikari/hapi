@@ -62,6 +62,7 @@ export type SessionActionMenuLinkedPr = {
 }
 
 type SessionActionMenuProps = {
+    handoff?: { title: string; away: boolean; onClick: () => void }
     isOpen: boolean
     onClose: () => void
     sessionId: string
@@ -582,7 +583,13 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
                         {t('sessions.members.dissolve')}
                     </button>
                 ) : null}
-                {canArchive ? (
+                {props.handoff && (
+                    <button type="button" role="menuitem" className={baseItemClassName} onClick={props.handoff.onClick}>
+                        <ReopenIcon className="shrink-0 text-[var(--app-link)]" />
+                        <span className="whitespace-normal text-left">{props.handoff.title}</span>
+                    </button>
+                )}
+                {canArchive && !props.handoff?.away ? (
                     <button
                         type="button"
                         role="menuitem"
@@ -593,7 +600,7 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
                         {t('session.action.archive')}
                     </button>
                 ) : null}
-                {!sessionActive && (
+                {!sessionActive && !props.handoff?.away && (
                     <>
                         {onReopen || reopenDisabledReason || reopenHint ? (
                             <>

@@ -440,6 +440,30 @@ function collectProcessTree(pid: number): number[] | 'scan_failed' {
   return pids;
 }
 
+// DSH keeps HAPI's stdio bridge alive between turns. Only the exact bridge
+// this worker launched (including URL, tools and session ID) can be idle.
+export function isIdleWorkerTree(pid: number, expectedBridge?: string): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  if (process.platform === 'win32') {
+    const tree = collectWindowsProcessTree(pid);
+    return tree !== 'scan_failed' && tree.length === 1 && tree[0] === pid;
+  }
+  const result = spawn.sync('pgrep', ['-P', String(pid)], {
+    encoding: 'utf8', timeout: 1500,
+  });
+  if (result.error) return false;
+  if (result.status === 1) return !result.stdout?.trim();
+  const one = result.stdout?.trim();
+  if (result.status !== 0 || !expectedBridge || !one || !/^[1-9]\d*$/.test(one)) return false;
+  const info = spawn.sync('ps', ['-ww', '-p', one, '-o', 'ppid=,command='], {
+    encoding: 'utf8', timeout: 1500,
+  });
+  if (info.error || info.status !== 0) return false;
+  const match = info.stdout?.trim().match(/^(\d+)\s+(.+)$/);
+  return !!match && Number(match[1]) === pid && match[2] === expectedBridge &&
+    isIdleWorkerTree(Number(one));
+}
+
 /**
  * Kills a process and all its descendants.
  * Signals are sent synchronously (children first) to work in exit handlers,

@@ -1,4 +1,5 @@
 import os from 'node:os'
+import { tailnetDevice } from './nativeHandoff'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -101,6 +102,8 @@ export function buildMachineMetadata(options?: {
     }
     return {
         ...base,
+        ...(process.env.HAPI_NATIVE_HANDOFF === '1' ? { tailnetDevice: tailnetDevice(), nativeHandoff: ['darwin', 'win32', 'linux'].includes(process.platform),
+            guidedHandoff: process.platform === 'win32' || process.platform === 'linux' } : {}),
         capabilities: [...CURRENT_MACHINE_CAPABILITIES,
             ...(process.env.HAPI_DEEPSEEK_FORK !== '0' && existsSync(resolve(configuration.happyHomeDir, 'deepseek1214/provider.json'))
                 ? [MACHINE_CAPABILITIES.DeepSeekFork,
@@ -177,6 +180,8 @@ function pickExistingSessionMetadata(metadata: Metadata | null | undefined): Par
     if (metadata.claudeSessionId !== undefined) preserved.claudeSessionId = metadata.claudeSessionId
     if (metadata.claudeSessionIdHistory !== undefined) preserved.claudeSessionIdHistory = metadata.claudeSessionIdHistory
     if (metadata.codexSessionId !== undefined) preserved.codexSessionId = metadata.codexSessionId
+    if (metadata.deepSeekSourceThreadId !== undefined) preserved.deepSeekSourceThreadId = metadata.deepSeekSourceThreadId
+    if (metadata.deepSeekArchive !== undefined) preserved.deepSeekArchive = metadata.deepSeekArchive
     if (metadata.codexRuntime !== undefined) preserved.codexRuntime = metadata.codexRuntime
     if (metadata.codexSourceSessionId !== undefined) preserved.codexSourceSessionId = metadata.codexSourceSessionId
     if (metadata.geminiSessionId !== undefined) preserved.geminiSessionId = metadata.geminiSessionId
@@ -191,6 +196,8 @@ function pickExistingSessionMetadata(metadata: Metadata | null | undefined): Par
     // The resume token survives a reopen; the per-launch confirmation must not,
     // so only this id goes into the rebuilt metadata.
     if (metadata.dshSessionId !== undefined) preserved.dshSessionId = metadata.dshSessionId
+    if (metadata.dshImportedAt !== undefined) preserved.dshImportedAt = metadata.dshImportedAt
+    if (metadata.dshApproval !== undefined) preserved.dshApproval = metadata.dshApproval
     if (metadata.piResumeAttempt !== undefined) preserved.piResumeAttempt = metadata.piResumeAttempt
     if (metadata.ptyResumeAttempt !== undefined) preserved.ptyResumeAttempt = metadata.ptyResumeAttempt
     if (metadata.preferredPermissionMode !== undefined) preserved.preferredPermissionMode = metadata.preferredPermissionMode
@@ -437,6 +444,7 @@ export async function bootstrapExistingSession(options: {
     workingDirectory: string
     metadataOverrides?: Partial<Metadata>
     requireMetadataFlush?: (metadata: Metadata | null | undefined) => boolean
+    validateExisting?: (metadata: Metadata | null | undefined, machineId: string) => void
 }): Promise<SessionBootstrapResult> {
     const startedBy = options.startedBy ?? 'terminal'
     const api = await ApiClient.create()
@@ -480,6 +488,7 @@ export async function bootstrapExistingSession(options: {
         machineId
     })
     const buildUpdatedMetadata = (current: Metadata | null | undefined): Metadata => {
+        options.validateExisting?.(current, machineId)
         const preserved = pickExistingSessionMetadata(current)
         const updated: Metadata = {
             ...baseMetadata,

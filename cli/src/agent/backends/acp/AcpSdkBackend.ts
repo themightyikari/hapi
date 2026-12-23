@@ -459,6 +459,19 @@ export class AcpSdkBackend implements AgentBackend {
         return isObject(promptCapabilities) && promptCapabilities.image === true;
     }
 
+    supportsDshPermissions(): boolean {
+        return this.options.flavor === 'dsh' && this.initializeResult?.agentCapabilities?._meta?.hapiDshPermission === 1;
+    }
+
+    supportsDshSteering(): boolean {
+        return this.options.flavor === 'dsh' && this.initializeResult?.agentCapabilities?._meta?.hapiDshSteer === 1;
+    }
+
+    supportsDshImageSteering(): boolean {
+        return this.supportsDshSteering() && this.supportsImagePrompts()
+            && this.initializeResult?.agentCapabilities?._meta?.hapiDshSteerImages === 1;
+    }
+
     /** Whether Antigravity ACP advertises `_meta.antigravity.systemPrompt.append`. */
     supportsAntigravitySystemPromptAppend(): boolean {
         const meta = this.initializeResult?.agentCapabilities?._meta;
@@ -1319,6 +1332,12 @@ export class AcpSdkBackend implements AgentBackend {
         return this.activePromptRequests > 0;
     }
 
+    canRestartDshWorker(expectedBridge?: string): boolean {
+        return this.options.flavor === 'dsh' && !this.isProcessingMessage &&
+            !this.promptRequestInFlight && this.pendingPermissions.size === 0 &&
+            this.transport?.hasIdleProcessTree(expectedBridge) === true;
+    }
+
     isPromptRequestInFlight(): boolean {
         return this.promptRequestInFlight;
     }
@@ -1908,7 +1927,7 @@ export class AcpSdkBackend implements AgentBackend {
                 .map((option, index) => ({
                     optionId: asString(option.optionId) ?? `option-${index + 1}`,
                     name: asString(option.name) ?? `Option ${index + 1}`,
-                    kind: asString(option.kind) ?? 'allow_once'
+                    kind: asString(option.kind) ?? (this.options.flavor === 'dsh' ? 'unknown' : 'allow_once')
                 }))
             : [];
 
@@ -1922,6 +1941,10 @@ export class AcpSdkBackend implements AgentBackend {
             rawOutput,
             options
         };
+
+        // DSH sends the tool arguments in a preceding session/update and only
+        // its id here. Preserve arrival order even behind async image handling.
+        if (this.options.flavor === 'dsh') await this.sessionUpdateQueue;
 
         const responsePromise = new Promise((resolve) => {
             this.pendingPermissions.set(hapiRequestId, { resolve });

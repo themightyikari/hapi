@@ -646,11 +646,24 @@ describe('bootstrapExistingSession', () => {
         expect(metadata).not.toHaveProperty('hostStartMarker')
     })
 
+    it('validates imported history before writing any replacement metadata', async () => {
+        const session = createSession()
+        session.metadata = { ...session.metadata!, flavor: 'dsh', dshImportedAt: 123, dshSessionId: 'd1' }
+        getSessionMock.mockResolvedValue(session)
+        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
+        await expect(bootstrapExistingSession({
+            sessionId: session.id, flavor: 'dsh', workingDirectory: '/different',
+            validateExisting: () => { throw new Error('Wrong profile') }
+        })).rejects.toThrow('Wrong profile')
+        expect(sessionSyncClientMock).not.toHaveBeenCalled()
+    })
+
     it('drops a native-id confirmation while preserving the resume token on reopen', async () => {
         const session = createSession()
         session.metadata = {
             ...session.metadata!,
             flavor: 'dsh',
+            dshImportedAt: 123,
             dshSessionId: 'dsh-thread-1',
             dshConfirmedNativeId: { machineId: 'machine-1', sessionId: 'dsh-thread-1' }
         }
@@ -673,6 +686,7 @@ describe('bootstrapExistingSession', () => {
         })
 
         expect(result.metadata.dshSessionId).toBe('dsh-thread-1')
+        expect(result.metadata.dshImportedAt).toBe(123)
         expect('dshConfirmedNativeId' in result.metadata).toBe(false)
         const updateHandler = sessionClient.updateMetadata.mock.calls[0][0]
         expect('dshConfirmedNativeId' in updateHandler(session.metadata)).toBe(false)

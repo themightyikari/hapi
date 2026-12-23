@@ -6,6 +6,11 @@ async function main(): Promise<void> {
     // Before the CLI module graph loads: the macOS responsibility re-exec must
     // happen before any module side effects.
     await handleDisclaimExecEntry()
+    if (process.argv[2] === 'dsh-terminal') {
+        const { runDshTerminal } = await import('./dsh/terminal')
+        await runDshTerminal(process.argv.slice(3))
+        return
+    }
     const fallbackNote = takeDisclaimFallbackNote()
     // Dependency-free, so `--help` and `--version` work even when HAPI_HOME cannot be created.
     const { captureLauncherPid } = await import('./runtime/launcherPid')

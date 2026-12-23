@@ -30,7 +30,9 @@ function pickOptionId(request: PermissionRequest, preferredKinds: string[]): str
         const match = request.options.find((option) => option.kind === kind)
         if (match) return match.optionId
     }
-    return request.options[0]?.optionId ?? null
+    // ACP does not guarantee ordering. A missing rejection option must
+    // cancel the request, even when an allow option is listed first.
+    return null
 }
 
 function mapDecisionToOutcome(
@@ -71,6 +73,8 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             autoApproveOnce?: boolean
             // Questions need the user's answer in every mode.
             requiresUser?: (request: PermissionRequest) => boolean
+            // A manual answer must not grant a permanent sandbox exception.
+            requiresOneShot?: (request: PermissionRequest) => boolean
             // Called when a request starts waiting for the user; the returned
             // callback runs once it is answered (agents timing their own work).
             onUserWait?: () => () => void
@@ -188,8 +192,17 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         }
         const request = this.pendingBackendRequests.get(response.id)
         this.pendingBackendRequests.delete(response.id)
-        const decision = response.decision ?? (response.approved ? 'approved' : 'denied')
-
+        let decision = response.decision ?? (response.approved ? 'approved' : 'denied')
+        if (request && this.options.requiresOneShot?.(request) &&
+            (decision === 'approved' || decision === 'approved_for_session')) {
+            if (!request.options.some(option => option.kind === 'allow_once')) {
+                await this.backend.respondToPermission(request.sessionId, request, { outcome: 'cancelled' })
+                this.endUserWait(response.id)
+                pending.resolve()
+                return { status: 'canceled', reason: 'The worker did not offer a one-time approval.' }
+            }
+            decision = 'approved'
+        }
         if (decision === 'abort' && request) {
             this.options.onCancelIssued?.()
             await this.backend.cancelPrompt(request.sessionId)

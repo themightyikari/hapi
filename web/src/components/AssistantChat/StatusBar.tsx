@@ -3,11 +3,12 @@ import {
     getCopilotAgentModeLabel,
     getPermissionModeLabel,
     getPermissionModeTone,
-    isPermissionModeAllowedForFlavor
+    isLivePermissionModeAllowedForFlavor
 } from '@hapi/protocol'
 import type { PermissionModeTone } from '@hapi/protocol'
+import { dshNames } from './DshPermissions'
 import * as Popover from '@radix-ui/react-popover'
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type Ref } from 'react'
 import type { AgentState, CodexCollaborationMode, PermissionMode } from '@/types/api'
 import type { ConversationStatus } from '@/realtime/types'
 import { getContextBudgetTokens } from '@/chat/modelConfig'
@@ -273,6 +274,7 @@ export function StatusBar(props: {
     effort?: string | null
     serviceTier?: string | null
     permissionMode?: PermissionMode
+    approvals?: { ref: Ref<HTMLButtonElement>; open: boolean; toggle: () => void }
     collaborationMode?: CodexCollaborationMode
     copilotAgentMode?: import('@hapi/protocol').CopilotAgentMode
     agentFlavor?: string | null
@@ -319,18 +321,27 @@ export function StatusBar(props: {
     const contextUsedPercentage = contextUsageDetails?.usedPercentage ?? null
 
     const permissionMode = props.permissionMode
-    // Copilot always shows permission (including Default) so model=auto sessions
-    // still surface the bottom-right mode chip. Other flavors keep Codex-style
-    // "hide default" parity.
+    const dsh = props.agentFlavor === 'dsh' ? props.agentState?.dshPermissions : undefined
+    // A launch-only DSH preset is still important to display even if the
+    // worker cannot switch it live.
     const displayPermissionMode = permissionMode
-        && isPermissionModeAllowedForFlavor(permissionMode, props.agentFlavor)
-        && (permissionMode !== 'default' || props.agentFlavor === 'copilot')
+        && (isLivePermissionModeAllowedForFlavor(permissionMode, props.agentFlavor)
+            || (props.agentFlavor === 'dsh' && (permissionMode === 'read-only' || permissionMode === 'yolo')))
+        && (permissionMode !== 'default' || props.agentFlavor === 'copilot' || props.approvals)
         ? permissionMode
         : null
 
     const permissionModeLabel = displayPermissionMode ? getPermissionModeLabel(displayPermissionMode) : null
     const permissionModeTone = displayPermissionMode ? getPermissionModeTone(displayPermissionMode) : null
-    const permissionModeColor = permissionModeTone ? PERMISSION_TONE_CLASSES[permissionModeTone] : 'text-[var(--app-hint)]'
+    const permissionModeColor = dsh
+        ? PERMISSION_TONE_CLASSES[dsh.current.mode === 'yolo' ? 'danger' : dsh.current.mode === 'safe-yolo' ? 'warning' : 'neutral']
+        : PERMISSION_TONE_CLASSES[permissionModeTone ?? 'neutral']
+    const modeLabel = dsh?.sandboxExceptionsTagged === false && dsh.current.mode !== 'yolo'
+        ? 'Ask Always'
+        : dsh
+        ? dshNames[dsh.current.mode] + (dsh.pending ? ` → ${dshNames[dsh.pending.mode]} (${dsh.phase})` : '')
+            + (dsh.error ? ' · change failed' : '')
+        : permissionModeLabel
     const displayCollaborationMode = props.agentFlavor === 'codex' && props.collaborationMode === 'plan'
         ? props.collaborationMode
         : null
@@ -360,8 +371,8 @@ export function StatusBar(props: {
     const codexFastMode = shouldShowCodexFastBadge(props.agentFlavor, props.serviceTier)
 
     return (
-        <div className="flex min-w-0 items-baseline justify-between gap-2 px-2 pb-1">
-            <div className="flex min-w-0 items-baseline gap-2">
+        <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-1 px-2 pb-1">
+            <div className="flex min-w-0 flex-wrap items-baseline gap-2">
                 {connectionStatus.hasPendingRequests && props.onPendingRequestClick ? (
                     pendingRequests.length === 1 ? (
                         <button
@@ -527,7 +538,7 @@ export function StatusBar(props: {
                 ) : null}
             </div>
 
-            <div className="flex min-w-0 shrink-0 items-baseline gap-2">
+            <div className="ml-auto flex min-w-0 flex-wrap items-baseline justify-end gap-2">
                 {props.inputTranslation ? <InputTranslationChip {...props.inputTranslation} /> : null}
                 {reasoningLabel ? (
                     <span className="whitespace-nowrap text-xs text-[var(--app-hint)]">
@@ -550,10 +561,14 @@ export function StatusBar(props: {
                         {copilotAgentModeLabel}
                     </span>
                 ) : null}
-                {displayPermissionMode ? (
-                    <span className={`whitespace-nowrap text-xs ${permissionModeColor}`}>
-                        {permissionModeLabel}
-                    </span>
+                {props.approvals ? (
+                    <button type="button" ref={props.approvals.ref}
+                        aria-expanded={props.approvals.open} onClick={props.approvals.toggle}
+                        className={`min-h-6 rounded-md border border-[var(--app-divider)] px-1.5 text-xs hover:bg-[var(--app-secondary-bg)] ${permissionModeColor}`}>
+                        Approvals{modeLabel && ` · ${modeLabel}`}
+                    </button>
+                ) : modeLabel ? (
+                    <span className={`text-xs ${permissionModeColor}`}>{modeLabel}</span>
                 ) : null}
             </div>
         </div>

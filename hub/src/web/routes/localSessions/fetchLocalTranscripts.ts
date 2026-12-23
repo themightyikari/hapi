@@ -33,6 +33,9 @@ export async function fetchLocalSessions(options: {
         if (!result.success) {
             return { success: false, error: result.error, machineId: machine.id }
         }
+        if (result.sessions.some(session => session.flavor !== source.flavor)) {
+            return { success: false, error: 'Unexpected runner history source', machineId: machine.id }
+        }
         return { success: true, sessions: [...result.sessions], machineId: machine.id }
     }
 

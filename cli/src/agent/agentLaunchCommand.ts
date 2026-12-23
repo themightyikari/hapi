@@ -1,6 +1,6 @@
 import { accessSync, existsSync, statSync } from 'node:fs'
 import { constants } from 'node:fs'
-import { delimiter, posix, win32 } from 'node:path'
+import { posix, win32 } from 'node:path'
 import type { AgentFlavor } from '@hapi/protocol'
 
 type LaunchEnvironment = Record<string, string | undefined>
@@ -62,9 +62,9 @@ export function executableCandidates(
     }
 
     const pathValue = options.pathValue ?? process.env.PATH ?? ''
-    const pathDelimiter = isWindows ? ';' : delimiter
     return pathValue
-        .split(pathDelimiter)
+        .split(pathApi.delimiter)
+        .map((directory) => isWindows ? directory.replace(/^"(.+)"$/, '$1') : directory)
         .filter(Boolean)
         .flatMap((directory) => extensions.map((extension) => pathApi.join(directory, command + extension)))
 }

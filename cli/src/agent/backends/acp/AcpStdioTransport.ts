@@ -5,7 +5,7 @@ import {
 } from '@hapi/protocol/agentCliSpawnLease';
 import { resolveHapiHomeDir } from '@/configuration';
 import { logger } from '@/ui/logger';
-import { killProcessByChildProcess } from '@/utils/process';
+import { isIdleWorkerTree, killProcessByChildProcess } from '@/utils/process';
 import { GEMINI_MODEL_PRESETS } from '@hapi/protocol';
 import {
     describeAgentAcpGuardState,
@@ -419,6 +419,11 @@ export class AcpStdioTransport {
             params
         };
         this.writePayload(payload);
+    }
+
+    hasIdleProcessTree(expectedBridge?: string): boolean {
+        const pid = this.process.pid;
+        return pid !== undefined && this.isAlive() && isIdleWorkerTree(pid, expectedBridge);
     }
 
     /** Ends the agent process; resolves true once its whole process tree is confirmed gone. */

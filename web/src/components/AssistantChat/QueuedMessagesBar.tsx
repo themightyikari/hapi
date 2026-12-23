@@ -344,6 +344,9 @@ export function QueuedMessagesBar({
                 <div className="flex items-center gap-1.5 mb-1.5 text-xs font-medium text-[var(--app-hint)]">
                     <ClockIcon />
                     <span>Queued</span>
+                    {deliveryActive && !canSteer && queued.some(msg =>
+                        msg.scheduledAt == null && msg.deliveryState !== 'indeterminate' && !msg.deliveryPending
+                    ) ? <span>{t('queuedMessages.steerUnavailable')}</span> : null}
                 </div>
                 <ul
                     className="flex flex-col gap-1.5 max-h-32 sm:max-h-48 overflow-y-auto"
@@ -378,7 +381,7 @@ export function QueuedMessagesBar({
                             })
                         }
 
-                        // Steer delivers this message into the active Pi turn. Gated
+                        // Steer delivers this message into the active turn. Gated
                         // on the same server-echo + no-pending-op conditions as
                         // Edit/Cancel, and never offered for future-scheduled rows
                         // (the hub rejects those).
@@ -386,6 +389,7 @@ export function QueuedMessagesBar({
                             canSteer
                             && msg.deliveryState !== 'indeterminate'
                             && msg.scheduledAt == null
+                            && !text.trimStart().startsWith('/')
                             && canCancel
                         )
                         const steerPending = steerMutation.isPending
@@ -586,9 +590,10 @@ export function QueuedMessagesBar({
                                             disabled={steerPending}
                                             onClick={handleSteer}
                                             onMouseDown={(e) => e.preventDefault()}
-                                            className="flex h-6 w-6 items-center justify-center rounded text-[var(--app-hint)] transition-colors hover:bg-[var(--app-border)] hover:text-[var(--app-fg)] disabled:cursor-not-allowed disabled:opacity-40"
+                                            className="flex h-7 items-center justify-center gap-0.5 rounded bg-[var(--app-bg)] px-1.5 text-xs font-medium text-[var(--app-fg)] transition-colors hover:bg-[var(--app-border)] disabled:cursor-not-allowed disabled:opacity-40"
                                         >
                                             <SteerIcon />
+                                            {t('composer.steer')}
                                         </button>
                                     ) : null}
                                     <button

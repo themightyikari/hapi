@@ -123,6 +123,9 @@ export function createLocalSessionRoutes(options: {
 
         app.get(listPath, async (c) => {
             const namespace = c.get('namespace')
+            if (source.flavor === 'dsh' && !c.req.query('machineId')?.trim()) {
+                return c.json({ success: false, error: 'Select a DSH runner', sessions: [] }, 400)
+            }
             const machine = pickImportMachine({
                 engine: options.getSyncEngine(),
                 namespace,
@@ -168,6 +171,9 @@ export function createLocalSessionRoutes(options: {
                 return c.json({ success: false, error: `No ${source.displayName} sessions selected`, results: [] }, 400)
             }
             const uniqueSessionIds = [...new Set(sessionIds)]
+            if (source.flavor === 'dsh' && (typeof body.machineId !== 'string' || !body.machineId.trim())) {
+                return c.json({ success: false, error: 'Select a DSH runner', results: [] }, 400)
+            }
             const cwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : null
             const engine = options.getSyncEngine()
             const machine = pickImportMachine({

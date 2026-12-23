@@ -8,7 +8,7 @@
         />
 
         <!-- PWA Meta Tags -->
-        <meta name="theme-color" content="#ffffff" />
+        <meta name="theme-color" content="#1c1c1e" />
         <meta name="description" content="AI-powered development assistant" />
 
         <!-- iOS PWA Meta Tags -->
@@ -29,7 +29,7 @@
                 try {
                     var raw = localStorage.getItem('hapi-font-scale')
                     var scale = Number(raw)
-                    if (scale === 0.8 || scale === 0.9 || scale === 1 || scale === 1.1 || scale === 1.2) {
+                    if (scale === 0.8 || scale === 0.9 || scale === 1 || scale === 1.1 || scale === 1.2 || scale === 1.3) {
                         document.documentElement.style.setProperty('--app-font-scale', String(scale))
                     }
                 } catch (error) {
@@ -40,7 +40,7 @@
         <script>
             (function () {
                 var lightColor = '#ffffff'
-                var darkColor = '#1c1c1e'
+                var darkColor = '#191a1e'
                 var oledColor = '#000000'
                 var themeBackgrounds = {
                     notion: { light: '#fafafa', dark: '#191919' },
@@ -64,6 +64,7 @@
                 function getInitialScheme() {
                     try {
                         var appearance = localStorage.getItem('hapi-appearance')
+                        if (!appearance) return 'dark'
                         if (appearance === 'dark' || appearance === 'light' || appearance === 'oled') return appearance
                     } catch (error) {
                         // Ignore storage errors.
@@ -95,7 +96,7 @@
         <!-- Prevent flash of mismatched background on app launch -->
         <style>
             html { background: #fff }
-            html[data-theme="dark"] { background: #1c1c1e; color-scheme: dark }
+            html[data-theme="dark"] { background: #191a1e; color-scheme: dark }
             html[data-theme="oled"] { background: #000; color-scheme: dark }
             html[data-color-theme]:not([data-color-theme="default"]) { background: inherit }
         </style>

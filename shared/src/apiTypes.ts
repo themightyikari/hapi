@@ -293,6 +293,7 @@ export const CodexLocalSessionSummarySchema = z.object({
     lastUserMessage: z.string().nullable().optional(),
     cwd: z.string().nullable().optional(),
     file: z.string().min(1),
+    sizeBytes: z.number().int().nonnegative().optional(),
     modifiedAt: z.number(),
     originator: z.string().nullable().optional(),
     cliVersion: z.string().nullable().optional(),
@@ -302,6 +303,7 @@ export const CodexLocalSessionSummarySchema = z.object({
 })
 
 export const CodexLocalSessionWithMessagesSchema = CodexLocalSessionSummarySchema.extend({
+    importedTurnIds: z.array(z.string().min(1)).optional(),
     messages: z.array(CodexImportedMessageSchema)
 })
 
@@ -342,6 +344,7 @@ export const PiLocalSessionSummarySchema = z.object({
     lastUserMessage: z.string().nullable().optional(),
     cwd: z.string().nullable().optional(),
     file: z.string().min(1),
+    sizeBytes: z.number().int().nonnegative().optional(),
     modifiedAt: z.number(),
     model: z.string().nullable().optional(),
     thinkingLevel: z.string().nullable().optional(),
@@ -385,6 +388,7 @@ export const OpencodeLocalSessionSummarySchema = z.object({
     lastUserMessage: z.string().nullable().optional(),
     cwd: z.string().nullable().optional(),
     file: z.string().min(1),
+    sizeBytes: z.number().int().nonnegative().optional(),
     modifiedAt: z.number(),
     /** v2 launch hint (D8): the model the session ran with. */
     model: z.string().nullable().optional()
@@ -423,6 +427,7 @@ export const ClaudeLocalSessionSummarySchema = z.object({
     lastUserMessage: z.string().nullable().optional(),
     cwd: z.string().nullable().optional(),
     file: z.string().min(1),
+    sizeBytes: z.number().int().nonnegative().optional(),
     modifiedAt: z.number(),
     messageCount: z.number().optional()
 })
@@ -857,6 +862,7 @@ export type BranchConversationResponse = { sessionId: string; warning?: string }
 export const deepSeekReplyLimits = [8192, 16384, 32768, 65536, 131072] as const
 export type DeepSeekReplyLimit = typeof deepSeekReplyLimits[number]
 export type DeepSeekReplySettings = {
+    lanes?: { active: number; limit: number; queued: number; connections: number; waiting: number; warming: boolean }
     tokens: DeepSeekReplyLimit
     progress: { phase: 'waiting' | 'generating'; elapsed: number; tokens: DeepSeekReplyLimit } | null
 }

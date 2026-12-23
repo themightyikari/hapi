@@ -83,19 +83,23 @@ export type ContentPrefixMatchResult =
     | { status: 'transcript_diverged'; message: string; targetSessionId: string }
 
 function defaultCompareKey(content: unknown): string | null {
-    return stableSerializeContent(truncateOversizedMessageContent(content))
+    return stableSerializeContent(content)
 }
 
 /** `gap`: uncompared rows (tool activity) sit between this key and the previous one. */
-type KeyEntry = { key: string; messageIndex: number; gap: boolean }
+type KeyEntry = { key: string; legacyKey?: string; messageIndex: number; gap: boolean }
 
-function comparableKeys(messages: Array<{ content: unknown }>, compareKey: (content: unknown) => string | null): KeyEntry[] {
+function comparableKeys(messages: Array<{ content: unknown }>, compareKey: (content: unknown) => string | null, fromTranscript = false): KeyEntry[] {
     const entries: KeyEntry[] = []
     let previous = -1
     messages.forEach((message, index) => {
         const key = compareKey(message.content)
         if (key === null) return
-        entries.push({ key, messageIndex: index, gap: index > previous + 1 && previous >= 0 })
+        // Only allow the full transcript to match an older shortened row.
+        // Two complete replies must agree even in the previously missing middle.
+        const legacy = fromTranscript ? truncateOversizedMessageContent(message.content) : message.content
+        const legacyKey = legacy !== message.content ? compareKey(legacy) ?? undefined : undefined
+        entries.push({ key, legacyKey, messageIndex: index, gap: index > previous + 1 && previous >= 0 })
         previous = index
     })
     return entries
@@ -111,25 +115,27 @@ function alignStoredPrefix(stored: KeyEntry[], transcript: KeyEntry[]): number |
     let storedIndex = 0
     let transcriptIndex = 0
     let lastConsumed = -1
-    let lastKey: string | null = null
+    let lastStored: string | null = null
+    let lastTranscript: string | null = null
     while (storedIndex < stored.length) {
         const storedKey = stored[storedIndex]!.key
         if (transcriptIndex < transcript.length) {
             const transcriptKey = transcript[transcriptIndex]!.key
-            if (storedKey === transcriptKey) {
+            if (storedKey === transcriptKey || storedKey === transcript[transcriptIndex]!.legacyKey) {
                 lastConsumed = transcriptIndex
-                lastKey = storedKey
+                lastStored = storedKey
+                lastTranscript = transcriptKey
                 storedIndex += 1
                 transcriptIndex += 1
                 continue
             }
             // A copy separated by tool activity is a repeated turn, not a duplicate run.
-            if (transcriptKey === lastKey && !transcript[transcriptIndex]!.gap) {
+            if (transcriptKey === lastTranscript && !transcript[transcriptIndex]!.gap) {
                 transcriptIndex += 1
                 continue
             }
         }
-        if (storedKey === lastKey && !stored[storedIndex]!.gap) {
+        if (storedKey === lastStored && !stored[storedIndex]!.gap) {
             storedIndex += 1
             continue
         }
@@ -170,7 +176,7 @@ export function matchContentPrefix(options: {
         }
     }
 
-    const transcriptKeys = comparableKeys(transcript.messages, compareKey)
+    const transcriptKeys = comparableKeys(transcript.messages, compareKey, true)
 
     let bestSessionId: string | null = null
     let bestDeltaStart = -1

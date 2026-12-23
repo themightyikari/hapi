@@ -18,6 +18,7 @@ export function DeepSeekReplyControl({ api, id, busy }: { api: ApiClient; id: st
         retry: 1
     })
     const status = state.data?.progress
+    const lanes = state.isError ? undefined : state.data?.lanes
     const time = status && Math.floor(status.elapsed / 60) + ':' + String(status.elapsed % 60).padStart(2, '0')
     const selected = save.isPending ? save.variables : state.data?.tokens
     return <div className="mx-auto flex w-full max-w-content flex-wrap items-center gap-x-3 gap-y-1 px-3 pb-2 text-xs text-[var(--app-hint)]">
@@ -29,6 +30,18 @@ export function DeepSeekReplyControl({ api, id, busy }: { api: ApiClient; id: st
                 {deepSeekReplyLimits.map(n => <option key={n} value={n}>{n / 1024}K</option>)}
             </select>
         </label>
+        {lanes && <span className="inline-flex items-center gap-1.5 tabular-nums"
+            title={`HAPI requests across all chats · Spark reports ${lanes.connections} connections, including idle ones`}>
+            <span aria-hidden="true" className="inline-flex gap-1">
+                {Array.from({ length: lanes.limit }, (_, i) =>
+                    <span key={i} className={`size-2 rounded-full ${i < lanes.active
+                        ? 'bg-[var(--app-link)]' : 'border border-current opacity-60'}`} />)}
+            </span>
+            HAPI lanes {lanes.active}/{lanes.limit}
+            {lanes.warming && ' · Warming up'}
+            {lanes.queued > 0 && ` · ${lanes.queued} queued`}
+            {lanes.waiting > 0 && ` · ${lanes.waiting} waiting on Spark`}
+        </span>}
         {save.isError || state.isError
             ? <button className="underline" onClick={() => { save.reset(); void state.refetch() }}>
                 {save.isError ? 'Couldn’t save. Reload setting' : 'Limit unavailable. Retry'}

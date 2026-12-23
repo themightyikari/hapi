@@ -7,7 +7,7 @@ import {
     type AgentFlavor,
 } from '@hapi/protocol'
 import { getDefaultClaudeCodePath } from '@/claude/sdk/utils'
-import { resolveCodexCommand } from '@/codex/utils/codexExecutable'
+import { resolveCodexCommand, resolveSelectedCodexCommand } from '@/codex/utils/codexExecutable'
 import { resolveDshAcpCommand } from '@/dsh/utils/dshBackend'
 import { getAgentLaunchCommand, resolveExecutable } from './agentLaunchCommand'
 
@@ -28,7 +28,7 @@ function resolveLaunchSpec(agent: AgentFlavor, env: LaunchEnvironment, context: 
         // override. Validate the same command the session will actually use,
         // rather than falling back to an unrelated PATH/Desktop install.
         if (context === 'runner' && env.HAPI_CODEX_APP_SERVER_BIN) {
-            return { command: env.HAPI_CODEX_APP_SERVER_BIN.trim(), args: [] }
+            return resolveSelectedCodexCommand(env.HAPI_CODEX_APP_SERVER_BIN)
         }
         return resolveCodexCommand(env)
     }
@@ -49,12 +49,17 @@ function hasValidDshConfiguration(env: LaunchEnvironment): boolean {
     }
 }
 
-function hasResolvableCommand(spec: AgentLaunchSpec, env: LaunchEnvironment): boolean {
+function hasResolvableCommand(agent: AgentFlavor, spec: AgentLaunchSpec, env: LaunchEnvironment): boolean {
+    if (!spec.command.trim()) return false
     const executable = resolveExecutable(spec.command, {
         pathValue: env.PATH,
         pathExt: env.PATHEXT,
     })
     if (!executable) return false
+    // Both launch shell-free. Their Windows npm resolvers must already
+    // have selected the underlying executable (or node plus a JS file).
+    if (process.platform === 'win32' && (agent === 'codex' || agent === 'claude')
+        && !/\.(exe|com)$/i.test(executable)) return false
 
     // Windows Codex npm shims resolve to `node <absolute codex.js>`.
     const script = spec.args[0]
@@ -93,7 +98,7 @@ export function getAgentAvailability(
         }
     }
 
-    if (hasResolvableCommand(spec, env)) {
+    if (hasResolvableCommand(agent, spec, env)) {
         return { agent, available: true }
     }
     return {

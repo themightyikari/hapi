@@ -78,6 +78,15 @@ describe('PermissionFooter', () => {
             }
         )
 
+        it.each([
+            ['Sandbox exception · Bash', {}],
+            ['Bash', { sandbox_permissions: 'require_escalated' }],
+            ['Bash', { sandboxException: 'outside workspace' }]
+        ] as const)('offers no standing grant for a DSH exception on %s', (name, input) => {
+            renderFooter({ flavor: 'dsh', name, input })
+            expect(buttonLabels()).toEqual(['tool.allow', 'tool.deny'])
+        })
+
         it('offers allow / allow-for-session / deny when session metadata is missing', () => {
             renderFooter({ metadata: null })
             expect(buttonLabels()).toEqual(PLAIN_LABELS)

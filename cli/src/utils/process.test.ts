@@ -10,7 +10,7 @@ vi.mock('cross-spawn', () => ({
     }
 }))
 
-import { getHapiRunnerProcessIdentity, isProcessAlive, killProcess, killProcessTreeByPid, probeProcessLiveness } from './process'
+import { getHapiRunnerProcessIdentity, isIdleWorkerTree, isProcessAlive, killProcess, killProcessTreeByPid, probeProcessLiveness } from './process'
 import { monotonicTimeMs } from './time'
 import { windowsSystemTool } from './windowsSystemTools'
 
@@ -58,6 +58,33 @@ describe('preparation signal deadline on POSIX', () => {
         vi.useRealTimers()
         vi.restoreAllMocks()
         if (originalPlatformDescriptor) Object.defineProperty(process, 'platform', originalPlatformDescriptor)
+    })
+    it('only permits voluntary restarts after a successful childless check on macOS', () => {
+        setPlatform('darwin')
+        spawnSyncMock.mockReturnValueOnce({ status: 0, stdout: '321\n' })
+        expect(isIdleWorkerTree(234)).toBe(false)
+        spawnSyncMock.mockReturnValueOnce(unavailable('pgrep'))
+        expect(isIdleWorkerTree(234)).toBe(false)
+        spawnSyncMock.mockReturnValueOnce({ status: 1, stdout: '' })
+        expect(isIdleWorkerTree(234)).toBe(true)
+        expect(process.kill).not.toHaveBeenCalled()
+    })
+    it('only exempts the childless stdio helper of the exact HAPI chat', () => {
+        setPlatform('darwin')
+        const expected = '/private/test/hapi mcp --url http://127.0.0.1:3456 --tools example --hapi-session-id test'
+        function check(args: string, descendants = '', rootChildren = '321') {
+            spawnSyncMock.mockReset()
+            spawnSyncMock.mockReturnValueOnce({ status: 0, stdout: rootChildren })
+                .mockReturnValueOnce({ status: 0, stdout: ' 234 ' + args + '\n' })
+                .mockReturnValueOnce({ status: descendants ? 0 : 1, stdout: descendants })
+            return isIdleWorkerTree(234, expected)
+        }
+        expect(check(expected)).toBe(true)
+        expect(check(expected + '-other')).toBe(false)
+        expect(check('ssh remote')).toBe(false)
+        expect(check(expected, '654')).toBe(false)
+        expect(check(expected, '', '321\n998')).toBe(false)
+        expect(process.kill).not.toHaveBeenCalled()
     })
     it('does not signal a tree after its preparation authorization expired', async () => {
         expect(await killProcessTreeByPid(5544, false, undefined, monotonicTimeMs() - 1)).toBe(false)

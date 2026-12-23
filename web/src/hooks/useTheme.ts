@@ -7,7 +7,7 @@ export type AppearancePreference = 'system' | 'dark' | 'light' | 'oled'
 const APPEARANCE_KEY = 'hapi-appearance'
 const THEME_COLORS: Record<ColorScheme, string> = {
     light: '#ffffff',
-    dark: '#1c1c1e',
+    dark: '#191a1e',
     oled: '#000000',
 }
 
@@ -33,18 +33,10 @@ function safeSetItem(key: string, value: string): void {
     }
 }
 
-function safeRemoveItem(key: string): void {
-    if (!isBrowser()) return
-    try {
-        localStorage.removeItem(key)
-    } catch {
-        // Ignore storage errors
-    }
-}
-
 function parseAppearance(raw: string | null): AppearancePreference {
+    if (raw === null && !getTelegramWebApp()?.colorScheme) return 'dark'
     if (raw === 'dark' || raw === 'light' || raw === 'oled') return raw
-    return 'system'
+    return raw === 'system' ? 'system' : 'dark'
 }
 
 function getStoredAppearance(): AppearancePreference {
@@ -168,11 +160,7 @@ export function useAppearance(): { appearance: AppearancePreference; setAppearan
     const setAppearance = useCallback((pref: AppearancePreference) => {
         setAppearanceState(pref)
 
-        if (pref === 'system') {
-            safeRemoveItem(APPEARANCE_KEY)
-        } else {
-            safeSetItem(APPEARANCE_KEY, pref)
-        }
+        safeSetItem(APPEARANCE_KEY, pref)
 
         updateScheme()
     }, [])

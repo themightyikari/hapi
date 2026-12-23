@@ -1,10 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { RPC_METHODS } from '@hapi/protocol'
+import type { AgentBackend, PermissionRequest } from '@/agent/types'
+import { AcpPermissionHandler } from '@/modules/common/permission/AcpPermissionHandler'
+import type { DshSession } from './session'
 
 const harness = vi.hoisted(() => {
     const session = {
         rpcHandlerManager: { registerHandler: vi.fn() },
         keepAlive: vi.fn(),
+        updateAgentState: vi.fn(),
         emitMessagesConsumed: vi.fn(),
         updateMetadata: vi.fn(),
         getMetadata: vi.fn(() => ({})),
@@ -35,7 +39,6 @@ const harness = vi.hoisted(() => {
             return lifecycle
         }),
         registerKillSessionHandler: vi.fn(),
-        registerSessionConfigRpc: vi.fn(),
         launcherLaunch: vi.fn(async () => {}),
         launcherConstructor: vi.fn()
     }
@@ -51,9 +54,6 @@ vi.mock('@/agent/runnerLifecycle', () => ({
 }))
 vi.mock('@/claude/registerKillSessionHandler', () => ({
     registerKillSessionHandler: harness.registerKillSessionHandler
-}))
-vi.mock('@/agent/sessionConfigRpc', () => ({
-    registerSessionConfigRpc: harness.registerSessionConfigRpc
 }))
 vi.mock('@/ui/logger', () => ({
     logger: {
@@ -82,12 +82,14 @@ describe('runDsh', () => {
         harness.session.rpcHandlerManager.registerHandler.mockClear()
         harness.lifecycleOptions.stopKeepAlive = undefined
         harness.lifecycleOptions.onBeforeClose = undefined
+        harness.lifecycle.markCrash.mockClear()
         harness.bootstrapExistingSession.mockReset()
         harness.bootstrapSession.mockReset()
         harness.setControlledByUser.mockClear()
         harness.createRunnerLifecycle.mockClear()
         harness.registerKillSessionHandler.mockClear()
-        harness.registerSessionConfigRpc.mockClear()
+        harness.session.keepAlive.mockClear()
+        harness.session.updateAgentState.mockClear()
         harness.launcherLaunch.mockClear()
         harness.launcherConstructor.mockClear()
         harness.session.updateMetadata.mockClear()
@@ -109,11 +111,68 @@ describe('runDsh', () => {
         })
     })
 
-    function liveDshSession(): { onSessionFound: (id: string) => void } {
+    function liveDshSession(): DshSession {
         const call = harness.launcherConstructor.mock.calls[0]
         if (!call) throw new Error('expected a DshSession to be passed to the launcher')
-        return call[0] as { onSessionFound: (id: string) => void }
+        return call[0] as DshSession
     }
+
+    function configRpc() {
+        const entry = harness.session.rpcHandlerManager.registerHandler.mock.calls
+            .find(([method]) => method === RPC_METHODS.SetSessionConfig)
+        if (!entry) throw new Error('Missing session config RPC')
+        return entry[1] as (config: { permissionMode: string }) => Promise<unknown>
+    }
+
+    it('switches future Bash approvals during a turn without answering earlier cards or restarting', async () => {
+        harness.launcherLaunch.mockImplementationOnce(async () => {
+            const session = liveDshSession()
+            session.onThinkingChange(true)
+            const configure = configRpc()
+            let request!: (request: PermissionRequest) => void
+            const respond = vi.fn(async () => {})
+            const backend = {
+                onPermissionRequest: (callback: typeof request) => { request = callback },
+                respondToPermission: respond
+            }
+            const bridge = new AcpPermissionHandler(session.client, backend as unknown as AgentBackend,
+                () => session.getPermissionMode())
+            const bash = (id: string) => request({
+                id, sessionId: 'test-dsh', toolCallId: id, title: 'Bash', kind: 'execute',
+                rawInput: { command: 'echo test' },
+                options: [
+                    { optionId: 'always', name: 'Always', kind: 'allow_always' },
+                    { optionId: 'allow-once', name: 'Allow', kind: 'allow_once' },
+                    { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' }
+                ]
+            })
+            expect(session.getPermissionMode()).toBe('default')
+            bash('pending')
+            expect(bridge.hasPendingRequests()).toBe(true)
+            await expect(configure({ permissionMode: 'safe-yolo' })).resolves.toEqual({ applied: { permissionMode: 'safe-yolo' } })
+            expect(harness.session.keepAlive).toHaveBeenLastCalledWith(true, 'remote', expect.objectContaining({ permissionMode: 'safe-yolo' }))
+            expect(respond).not.toHaveBeenCalled()
+            bash('next')
+            expect(respond).toHaveBeenCalledWith('test-dsh', expect.objectContaining({ id: 'next' }),
+                { outcome: 'selected', optionId: 'allow-once' })
+            expect(bridge.hasPendingRequests()).toBe(true)
+            await configure({ permissionMode: 'default' })
+            bash('manual-again')
+            expect(respond).toHaveBeenCalledTimes(1)
+            expect(harness.session.keepAlive).toHaveBeenLastCalledWith(true, 'remote', expect.objectContaining({ permissionMode: 'default' }))
+            await expect(configure({ permissionMode: 'yolo' })).rejects.toThrow('Invalid permission mode')
+            expect(session.getPermissionMode()).toBe('default')
+        })
+        await runDsh({ startedBy: 'terminal', workingDirectory: '/tmp/project' })
+        expect(harness.lifecycle.markCrash).not.toHaveBeenCalled()
+        expect(harness.launcherLaunch).toHaveBeenCalledTimes(1)
+    })
+
+    it.each(['read-only', 'yolo'])('preserves an explicit %s launch preset', async (permissionMode) => {
+        await runDsh({ permissionMode, workingDirectory: '/tmp/project' })
+        await expect(configRpc()({ permissionMode: 'safe-yolo' })).rejects.toThrow('sandbox presets')
+        expect(liveDshSession().getPermissionMode()).toBe(permissionMode)
+    })
 
     function metadataAfterConfirmation(nativeId: string): Record<string, unknown> {
         liveDshSession().onSessionFound(nativeId)
@@ -177,6 +236,27 @@ describe('runDsh', () => {
         await expect(runDsh({ existingSessionId: 'hapi-session-dsh', workingDirectory: '/tmp/project' }))
             .rejects.toThrow('retained native-id confirmation')
     })
+
+    it.each([['0', 'm1', 'd1'], ['1', 'other', 'd1'], ['1', 'm1', 'd2']])(
+        'rejects an imported DSH reopen with shared profile %s, device %s, resume id %s',
+        async (shared, machineId, resumeSessionId) => {
+            vi.stubEnv('HAPI_NATIVE_HANDOFF', '1')
+            vi.stubEnv('HAPI_DSH_SHARED_PROFILE', shared)
+            try {
+                harness.bootstrapExistingSession.mockResolvedValue({
+                    api: {}, session: harness.session, machineId,
+                    sessionInfo: { id: 'hapi-session-dsh', metadata: {
+                        path: '/tmp/project', host: 'localhost', flavor: 'dsh', machineId: 'm1',
+                        dshImportedAt: 1, dshSessionId: 'd1'
+                    } }
+                })
+                await expect(runDsh({ existingSessionId: 'hapi-session-dsh', workingDirectory: '/tmp/project', resumeSessionId }))
+                    .rejects.toThrow('Imported DSH chats require')
+            } finally {
+                vi.unstubAllEnvs()
+            }
+        }
+    )
 
     it('re-confirms an unchanged native id on a same-machine DSH reopen', async () => {
         harness.bootstrapExistingSession.mockResolvedValue({

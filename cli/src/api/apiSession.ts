@@ -36,7 +36,7 @@ import type {
 import { AgentStateSchema, CliMessagesResponseSchema, MetadataSchema, UserMessageSchema } from './types'
 import { RpcHandlerManager } from './rpc/RpcHandlerManager'
 import { registerCommonHandlers } from '../modules/common/registerCommonHandlers'
-import { cleanupUploadDir, preserveUploadDirOnExit } from '../modules/common/handlers/uploads'
+import { cleanupUploadDir } from '../modules/common/handlers/uploads'
 import { TerminalManager } from '@/terminal/TerminalManager'
 import { applyVersionedAck } from './versionedUpdate'
 import { buildHubRequestHeaders, buildSocketIoExtraHeaderOptions } from './hubExtraHeaders'
@@ -1119,7 +1119,7 @@ if (isReconnect) {
         await this.backfillInFlight
     }
 
-    sendClaudeSessionMessage(body: RawJSONLines): void {
+    sendClaudeSessionMessage(body: RawJSONLines, historyId?: string): void {
         let content: MessageContent
         // Preserve transcript time for agent output and genuine local input.
         // Replaying a historical user row must not promote the session as if
@@ -1167,8 +1167,10 @@ if (isReconnect) {
             this.socket.emit('message', {
                 sid: this.sessionId,
                 message: content,
+                ...(historyId ? { localId: historyId } : {}),
                 ...(createdAt !== undefined ? { createdAt } : {})
             })
+            if (historyId) this.socket.emit('messages-consumed', { sid: this.sessionId, localIds: [historyId] })
         })
 
         if (body.type === 'summary' && 'summary' in body && 'leafUuid' in body) {
@@ -1455,8 +1457,8 @@ if (isReconnect) {
 
     sendSessionDeath(reason?: SessionEndReason, options?: { preserveUploads?: boolean }): void {
         if (this.state === 'active') {
-            if (options?.preserveUploads) preserveUploadDirOnExit(this.sessionId)
-            else void cleanupUploadDir(this.sessionId)
+            // Completed uploads are durable. Only cancel unfinished transfers.
+            void cleanupUploadDir(this.sessionId)
         }
         this.emitOrQueue(() => {
             this.socket.emit('session-end', { sid: this.sessionId, time: Date.now(), reason })

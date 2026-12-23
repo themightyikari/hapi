@@ -3,6 +3,7 @@ import {
     collectMachineHealth,
     diskUsageFromStatfs,
     refreshDiskUsage,
+    readDarwinMemory,
     readDarwinMemoryUsedPercent,
     readLinuxMemoryUsedPercent,
     resetMachineHealthSamplerForTests
@@ -60,6 +61,9 @@ Swapouts:                                 12228.
 
         const totalBytes = 17179869184
         expect(readDarwinMemoryUsedPercent(vmStat, totalBytes)).toBe(79)
+        const detail = readDarwinMemory(vmStat, totalBytes)!
+        expect(detail.memoryAnonymousBytes).toBe(370327 * 16384)
+        expect(detail.memoryUsedBytes).toBe(detail.memoryAnonymousBytes + detail.memoryWiredBytes + detail.memoryCompressedBytes)
     })
 
     it('parses page size from the header instead of hardcoding it (Intel, 4KB pages)', () => {
@@ -124,6 +128,17 @@ Pages occupied by compressor:            333030.
 })
 
 describe('collectMachineHealth', () => {
+    it('retains only recent observations and does not change previously published samples', () => {
+        resetMachineHealthSamplerForTests()
+        const first = collectMachineHealth(10_000)
+        collectMachineHealth(30_000)
+        const last = collectMachineHealth(920_000)
+        expect(first.recentUsage?.map(s => s.at)).toEqual([10_000])
+        expect(last.recentUsage?.map(s => s.at)).toEqual([30_000, 920_000])
+        expect(last.memoryTotalBytes).toBeGreaterThan(0)
+        expect(last.recentUsage?.at(-1)?.ram).toEqual(last.memoryPercent)
+    })
+
     it('returns schema-valid health with memory, uptime, and cpu count', () => {
         resetMachineHealthSamplerForTests()
         const health = collectMachineHealth(1_700_000_000_000)

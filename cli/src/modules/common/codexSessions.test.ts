@@ -298,6 +298,21 @@ describe('Codex transcript import parity', () => {
         return codexHome
     }
 
+    it('records only complete turns with imported messages for replay suppression', () => {
+        useCodexHome()
+        const event = (type: string, turn_id: string) => ({ type: 'event_msg', payload: { type, turn_id } })
+        writeTranscript('turns.jsonl', 'turns', [
+            sessionMetaLine('turns'),
+            event('task_started', 'empty'), event('task_complete', 'empty'),
+            event('task_started', 'done'), responseUserLine('hello'), responseAssistantLine('answer'),
+            event('task_complete', 'done'),
+            event('task_started', 'partial'), responseUserLine('later'), event('task_complete', 'wrong'),
+            event('task_started', 'running'), responseUserLine('hello')
+        ])
+        const [row] = listLocalCodexSessionsWithMessagesByIds(new Set(['turns']))
+        expect(row.importedTurnIds).toEqual(['done'])
+    })
+
     it('imports normal response_item chat messages', () => {
         useCodexHome()
         writeTranscript('normal.jsonl', 'normal-session-id', [

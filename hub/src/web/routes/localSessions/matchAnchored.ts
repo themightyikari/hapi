@@ -34,11 +34,12 @@ export function matchAnchored(options: {
     const canonical = options.canonicalContent ?? ((content: unknown) => content)
     const sameContent = (source: unknown, stored: unknown): boolean =>
         isDeepStrictEqual(canonical(source), canonical(stored))
+        || isDeepStrictEqual(canonical(truncateOversizedMessageContent(source)), canonical(stored))
     const sourceMessages = transcript.messages
     const sourceIndexById = new Map(sourceMessages.map((message, index) => [message.id, index]))
     const sourceContentById = new Map(sourceMessages.map((message) => [
         message.id,
-        truncateOversizedMessageContent(message.content)
+        message.content
     ]))
     const imported = storedMessages.filter((message) => message.localId?.startsWith(importPrefix))
     const cursorValue = cursor

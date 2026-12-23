@@ -1,3 +1,4 @@
+import { checkpointClaude, replayClaude } from './nativeGap';
 import { logger } from '@/ui/logger';
 import { loop } from '@/claude/loop';
 import { AgentState, SessionEffort, SessionModel } from '@/api/types';
@@ -84,6 +85,10 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
             reservedSessionId: options.reservedSessionId
         });
     const { api, session, sessionInfo } = bootstrap;
+    const returningId = sessionInfo.metadata?.claudeSessionId;
+    if (process.env.HAPI_NATIVE_HANDOFF === '1' && options.existingSessionId && returningId) {
+        await replayClaude(session, workingDirectory, returningId);
+    }
     logger.debug(`Session created: ${sessionInfo.id}`);
 
     const currentSessionRef: { current: Session | null } = { current: null };
@@ -311,7 +316,15 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
 
     lifecycle.registerProcessHandlers();
     registerKillSessionHandler(session.rpcHandlerManager, lifecycle, session);
-    registerLocalHandoffHandler(session.rpcHandlerManager, lifecycle);
+    registerLocalHandoffHandler(session.rpcHandlerManager, lifecycle, async t => {
+        if (!session.getMetadata()?.startedFromRunner || !await session.flush({ timeoutMs: 5000 })) return false
+        const current = currentSessionRef.current
+        const safe = () => Boolean(current && current.mode !== 'local' && !current.thinking && current.queue.size() === 0
+            && t.flavor === 'claude' && t.sessionId === session.sessionId && t.nativeId === current.sessionId
+            && !Object.keys(session.getAgentStateSnapshot()?.requests ?? {}).length)
+        if (!safe() || !await checkpointClaude(session.sessionId, workingDirectory, t.nativeId)) return false
+        return current === currentSessionRef.current && safe()
+    });
 
     // Rewind and fork-at-message need native resume-time truncation
     // (Claude Code v2.1.223+); fork-current works on any version. Detect the

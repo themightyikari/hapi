@@ -22,6 +22,7 @@ const DEFAULT_CLAUDE_SESSION_SCAN_LIMIT = 200
 type ClaudeSessionFile = {
     sessionId: string
     filePath: string
+    sizeBytes: number
     modifiedAt: number
     mtimeMs: number
 }
@@ -41,6 +42,7 @@ async function listSessionFiles(): Promise<ClaudeSessionFile[]> {
             files.push({
                 sessionId: basename(entry.name, '.jsonl'),
                 filePath,
+                sizeBytes: stats.size,
                 modifiedAt: Math.round(stats.mtimeMs),
                 mtimeMs: stats.mtimeMs
             })
@@ -242,6 +244,7 @@ function toSummary(
         lastUserMessage: userTexts.at(-1) ?? null,
         cwd: cwd ?? null,
         file: sessionFile.filePath,
+        sizeBytes: sessionFile.sizeBytes,
         modifiedAt: sessionFile.modifiedAt,
         messageCount: messages.length
     }

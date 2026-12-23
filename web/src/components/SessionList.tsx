@@ -1,3 +1,5 @@
+import { ImportButton } from './TransferBrowser'
+import { LocationContext, useLocations, useRowLocation, actionLabel, isAway, HandoffDialog, LocationBadge, DeviceBoard } from './NativeHandoff'
 import { isLiveLifecycleState } from '@hapi/protocol/sessionLifecycle'
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import * as Popover from '@radix-ui/react-popover'
@@ -144,6 +146,7 @@ import { retargetSharePendingTransfer } from '@/lib/sharePendingState'
 import type { Machine } from '@/types/api'
 import { getMachinePlatform, presentMachineHealth } from '@/lib/machineHealth'
 import { MachineFilterBar, MachineSummaryRow } from '@/components/MachineFilterBar'
+import { MachineMonitor } from '@/components/MachineMonitor'
 import { useSessionListMachineFilter } from '@/hooks/useSessionListMachineFilter'
 import { useForkFlow } from '@/hooks/useForkFlow'
 import { ForkPreviewDialog } from '@/components/AssistantChat/ForkPreviewDialog'
@@ -1803,6 +1806,8 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         onSelect(s.id, undefined, undefined, pendingRequestId)
     }
     const sessionName = getSessionTitle(s)
+    const nativeLocation = useRowLocation(s.id)
+    const [handoffOpen, setHandoffOpen] = useState(false)
     // Read only while the menu is open: it consults the unconfirmed-archive store.
     const canDissolveGroup = menuOpen && api && groupMembers && groupMembers.length > 0
         ? getGroupDissolveTargets(s, groupMembers, api.getReadStateScope?.() ?? null).live.length > 0
@@ -1879,6 +1884,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         trailingClassName={hasQuickAction ? 'session-row-trailing' : undefined}
                         showStoppedTime={showStoppedTime}
                     />
+                    {nativeLocation && nativeLocation.phase !== 'hapi' && <LocationBadge loc={nativeLocation} />}
                 </button>
                 {githubPrAwarenessEnabled && primaryPrRef ? (
                     <div
@@ -1937,7 +1943,13 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 ) : null}
             </div>
 
+            {handoffOpen && <HandoffDialog api={api} loc={nativeLocation} title={sessionName} close={() => setHandoffOpen(false)} />}
             <SessionActionMenu
+                handoff={nativeLocation && (nativeLocation.active || nativeLocation.phase !== 'hapi') ? {
+                    title: actionLabel(nativeLocation) + ' · ' + nativeLocation.device,
+                    away: isAway(nativeLocation),
+                    onClick: () => { setMenuOpen(false); setHandoffOpen(true) }
+                } : undefined}
                 isOpen={menuOpen}
                 onClose={() => setMenuOpen(false)}
                 sessionId={s.id}
@@ -2160,6 +2172,7 @@ export function SessionList(props: {
         machinesById = {},
         onNewSessionInDirectory
     } = props
+    const locations = useLocations(api)
     const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null)
     const { features } = useFeatures(api)
     const githubPrAwarenessEnabled = Boolean(features?.githubPrAwareness.enabled)
@@ -3716,7 +3729,8 @@ export function SessionList(props: {
     }, [])
 
     return (
-        <div ref={sessionListRef} className="flex min-h-0 w-full flex-1 flex-col">
+        <LocationContext.Provider value={locations}>
+        <div ref={sessionListRef} className="session-rail flex min-h-0 w-full flex-1 flex-col">
             {deleteTarget && <SidebarDeleteDialog key={deleteTarget.id} session={deleteTarget} api={api} onClose={() => setDeleteTarget(null)} />}
             <div className="session-list-scrollbar-offset mx-auto w-full max-w-content shrink-0">
             {showHeaderRow ? (
@@ -3729,6 +3743,15 @@ export function SessionList(props: {
                     data-testid="session-list-header-row"
                     className="@container flex min-w-0 w-full flex-nowrap items-center gap-1 px-2 py-1"
                 >
+                    {!(showSearch && searchExpanded) && (
+                        <div className="rail-brand">
+                            <svg aria-hidden="true" width="26" height="26" viewBox="0 0 28 28" fill="none">
+                                <path d="M6 7v15m16-16v15M6 16l16-4" stroke="currentColor" strokeWidth="5" strokeLinecap="round" />
+                                <circle cx="14" cy="5.5" r="2.5" fill="currentColor" />
+                            </svg>
+                            <span>HAPI</span>
+                        </div>
+                    )}
                     {showSearch ? (
                         <SessionListSearch
                             searchRef={setSearchNode}
@@ -3918,6 +3941,10 @@ export function SessionList(props: {
                 </div>
             ) : null}
 
+            {api && <div className="tx-rail">
+                <ImportButton api={api} machines={Object.values(machinesById)} sessions={props.sessions} select={props.onSelect}/>
+                <DeviceBoard api={api} sessions={props.sessions} />
+            </div>}
             {showMachineFilterBar ? (
                 <MachineFilterBar
                     machines={machineFilterItems}
@@ -3925,9 +3952,15 @@ export function SessionList(props: {
                     value={activeMachineFilter}
                     onChange={setMachineFilter}
                 />
-            ) : singleMachineItem ? (
-                <MachineSummaryRow machine={singleMachineItem} />
             ) : null}
+            {(() => {
+                const item = singleMachineItem ?? machineFilterItems.find(m => m.id === activeMachineFilter)
+                    ?? machineFilterItems.find(m => machinesById[m.id]?.active && m.healthPresentation)
+                if (item?.healthPresentation && machinesById[item.id]?.health) {
+                    return <MachineMonitor item={item} machine={machinesById[item.id]} />
+                }
+                return singleMachineItem ? <MachineSummaryRow machine={singleMachineItem} /> : null
+            })()}
             </div>
 
             <div className="relative flex min-h-0 flex-1 flex-col">
@@ -4110,5 +4143,6 @@ export function SessionList(props: {
                 destructive
             />
         </div>
+        </LocationContext.Provider>
     )
 }

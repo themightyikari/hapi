@@ -1,8 +1,10 @@
+import './transfer.css'
+import { useLocations, isAway, actionLabel, HandoffDialog } from './NativeHandoff'
 import { DeepSeekForkDialog } from '@/components/DeepSeekForkDialog'
 import { DeepSeekReplyControl } from '@/components/DeepSeekReplyControl'
 import { isLiveLifecycleState } from '@hapi/protocol/sessionLifecycle'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { NativeAppPromoButton } from '@/components/NativeAppPromo'
+import { ReadingButton } from '@/components/ReadingControls'
 import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import type { Session } from '@/types/api'
 import type { ApiClient } from '@/api/client'
@@ -233,7 +235,10 @@ export function SessionHeader(props: {
     const canArchiveFork = machines.some(m => m.id === session.metadata?.machineId && m.active
         && m.metadata?.capabilities?.includes(MACHINE_CAPABILITIES.DeepSeekArchive)) && !!codexSessionId
     const directFork = session.active && session.metadata?.capabilities?.deepSeekFork === true
-    const canForkDeepSeek = api && session.metadata?.flavor === 'codex' && !session.metadata.codexRuntime
+    const nativeLocation = useLocations(api).get(session.id)
+    const showReopen = !!api && !session.active && props.canReopen === true && !isAway(nativeLocation)
+        && !nativeLocation?.active && ['codex', 'claude', 'dsh'].includes(session.metadata?.flavor ?? '')
+    const canForkDeepSeek = api && (!nativeLocation || nativeLocation.phase === 'hapi') && session.metadata?.flavor === 'codex' && !session.metadata.codexRuntime
         && session.metadata.capabilities?.deepSeekFork !== false && session.model !== 'DeepSeek-V4.1-Flash-1214'
         && (directFork || (runnerCanFork && codexSessionId
             && (!session.active || session.metadata.capabilities?.conversationHistory?.forkCurrent)))
@@ -266,6 +271,7 @@ export function SessionHeader(props: {
     })
     const showMobileMetadata = (headerMetadata.agent && agentLabel !== null) || mobileSecondary !== null
 
+    const [handoffOpen, setHandoffOpen] = useState(false)
     const [menuOpen, setMenuOpen] = useState(false)
     const [menuAnchorPoint, setMenuAnchorPoint] = useState<{ x: number; y: number }>({ x: 0, y: 0 })
     const menuId = useId()
@@ -457,7 +463,7 @@ export function SessionHeader(props: {
 
     return (
         <>
-            <div className="bg-[var(--app-bg)] pt-[var(--route-safe-area-top,env(safe-area-inset-top))]">
+            <div className="chat-header bg-[var(--app-bg)] pt-[var(--route-safe-area-top,env(safe-area-inset-top))]">
                 <div className="mx-auto w-full max-w-content flex items-center gap-2 p-3">
                     {/* Back button */}
                     <button
@@ -481,8 +487,8 @@ export function SessionHeader(props: {
                     </button>
 
                     {/* Session info - two lines: title and path */}
-                    <div className="min-w-0 flex-1">
-                        <div className="truncate font-semibold">
+                    <div className="chat-identity min-w-0 flex-1">
+                        <div className="chat-title truncate font-semibold" title={title}>
                             {title}
                         </div>
                         {showMobileMetadata ? (
@@ -504,7 +510,7 @@ export function SessionHeader(props: {
                                 {mobileSecondary === 'fastMode' ? <span className="truncate text-[#34C759]">fast</span> : null}
                             </div>
                         ) : null}
-                        <div className="hidden flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-[var(--app-hint)] sm:flex">
+                        <div className="chat-meta hidden flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-[var(--app-hint)] sm:flex">
                             {headerMetadata.agent && agentLabel ? (
                                 <span className="inline-flex items-center gap-1">
                                     <AgentFlavorIcon flavor={session.metadata?.flavor} className="h-3.5 w-3.5 shrink-0 -translate-y-px" />
@@ -602,7 +608,7 @@ export function SessionHeader(props: {
                         </button>
                     ) : null}
 
-                    <NativeAppPromoButton className="hidden split:block" />
+                    <ReadingButton />
 
                     <button
                         type="button"
@@ -620,6 +626,28 @@ export function SessionHeader(props: {
                 </div>
             </div>
 
+            {(showReopen || canForkDeepSeek || nativeLocation) && <div className="tx-toolbar">
+                {nativeLocation && <span className="tx-owner" title={nativeLocation.device}>
+                    <i data-away={isAway(nativeLocation)}/>{nativeLocation.app} · {nativeLocation.device}
+                </span>}
+                {showReopen && <button type="button" className="tx-reopen" onClick={handleReopen}
+                    disabled={isActionPending || !!props.reopenDisabledReason || nativeLocation?.reason === 'Device offline'}
+                    aria-busy={isActionPending}
+                    title={props.reopenDisabledReason ?? nativeLocation?.reason ?? props.reopenHint}>
+                    {isActionPending ? t('session.action.reopen') + '…' : t('session.action.reopen')}
+                </button>}
+                {nativeLocation && (nativeLocation.active || nativeLocation.phase !== 'hapi') && <button type="button"
+                    onClick={() => setHandoffOpen(true)}><span aria-hidden>⇄</span>{actionLabel(nativeLocation)}</button>}
+                {canForkDeepSeek && <button type="button" onClick={() => setForkSource({ id: session.id, reopen: !session.active })}
+                    disabled={!!forkBusy && !api.pendingDeepSeek?.(session.id)}
+                    title={forkBusy ? 'Wait for turns, approvals and jobs to finish' : 'Compare native history and searchable archive'}>
+                    <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                        <circle cx="5" cy="4" r="2.2"/><circle cx="15" cy="4" r="2.2"/><circle cx="10" cy="16" r="2.2"/>
+                        <path d="M5 6v2q0 2 5 2t5-2V6m-5 4v4"/>
+                    </svg>{api.pendingDeepSeek?.(session.id) ? 'View fork progress' : 'Fork to DeepSeek'}
+                </button>}
+            </div>}
+            {handoffOpen && <HandoffDialog api={api} loc={nativeLocation} title={title} close={() => setHandoffOpen(false)} />}
             {api && session.metadata?.flavor === 'codex' && session.metadata.codexSessionId
                 && session.model === 'DeepSeek-V4.1-Flash-1214' &&
                 <DeepSeekReplyControl key={session.id} api={api} id={session.id} busy={!!session.thinking} />}
@@ -637,6 +665,11 @@ export function SessionHeader(props: {
                 deepSeekBusy={forkBusy}
                 onDeepSeekFork={canForkDeepSeek
                     ? () => { setMenuOpen(false); setForkSource({ id: session.id, reopen: !session.active }) } : undefined}
+                handoff={nativeLocation && (nativeLocation.active || nativeLocation.phase !== 'hapi') ? {
+                    title: actionLabel(nativeLocation) + ' · ' + nativeLocation.device,
+                    away: isAway(nativeLocation),
+                    onClick: () => { setMenuOpen(false); setHandoffOpen(true) }
+                } : undefined}
                 isOpen={menuOpen}
                 onClose={() => setMenuOpen(false)}
                 sessionId={session.id}

@@ -1,5 +1,5 @@
 import { HubClock } from '@/lib/hubClock'
-import type { AttachedJob } from '@hapi/protocol'
+import type { AttachedJob, DshPermissionChange, DshPermissionState } from '@hapi/protocol'
 import type { BranchConversationRequest, BranchConversationResponse } from '@hapi/protocol/apiTypes'
 import { isAuthRejectionStatus } from '@/lib/authConnection'
 import type {
@@ -594,6 +594,15 @@ export class ApiClient {
         })
     }
 
+    async getDshSessions(machineId: string) {
+        return this.request<ClaudeLocalSessionsResponse>('/api/dsh/sessions?machineId=' + encodeURIComponent(machineId))
+    }
+
+    async importDshSession(machineId: string, id: string) {
+        return this.request<{ success: boolean, machineId?: string, results: { dshSessionId: string, hapiSessionId?: string, error?: { code: string; message: string } }[], error?: string }>(
+            '/api/dsh/import-sessions', { method: 'POST', body: JSON.stringify({ sessionIds: [id], machineId }) })
+    }
+
     async getClaudeSessions(cwd?: string | null, machineId?: string | null): Promise<ClaudeLocalSessionsResponse> {
         const params = new URLSearchParams()
         if (cwd?.trim()) params.set('cwd', cwd.trim())
@@ -1160,6 +1169,21 @@ export class ApiClient {
         })
     }
 
+    async transferStorage(id: string) {
+        return this.request<{ storage: import('@hapi/protocol').NativeStorage | null }>(
+            '/api/sessions/' + encodeURIComponent(id) + '/transfer-storage')
+    }
+
+    async nativeLocations() {
+        return this.request<{ enabled: boolean; locations: import('@hapi/protocol').NativeLocation[] }>('/api/native-handoffs')
+    }
+
+    async nativeHandoff(id: string, action: import('@hapi/protocol').NativeAction) {
+        return this.request('/api/sessions/' + encodeURIComponent(id) + '/native-handoff', {
+            method: 'POST', body: JSON.stringify({ action })
+        })
+    }
+
     async reopenSession(sessionId: string): Promise<ReopenSessionResponse> {
         return await this.request<ReopenSessionResponse>(
             `/api/sessions/${encodeURIComponent(sessionId)}/reopen`,
@@ -1219,6 +1243,13 @@ export class ApiClient {
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/switch`, {
             method: 'POST',
             body: JSON.stringify({})
+        })
+    }
+
+    async setDshPermissions(sessionId: string, change: DshPermissionChange): Promise<DshPermissionState> {
+        return this.request<DshPermissionState>(`/api/sessions/${encodeURIComponent(sessionId)}/dsh-permissions`, {
+            method: 'POST',
+            body: JSON.stringify(change)
         })
     }
 

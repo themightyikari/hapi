@@ -236,6 +236,7 @@ export type PushVapidPublicKeyResponse = {
 
 export type CodexDesktopScriptResponse = {
     success: boolean
+    machineId?: string
     message?: string
     pid?: number
     command?: string
@@ -253,6 +254,7 @@ export type CodexDesktopScriptResponse = {
 }
 
 export type CodexLocalSessionSummary = {
+    sizeBytes?: number
     id: string
     title: string
     lastUserMessage?: string | null
@@ -319,6 +321,7 @@ export type PiImportSessionsResponse = {
 }
 
 export type ClaudeLocalSessionSummary = {
+    sizeBytes?: number
     id: string
     title: string
     lastUserMessage?: string | null

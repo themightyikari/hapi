@@ -1,5 +1,5 @@
 import { expect, it } from 'bun:test'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Hono } from 'hono'
@@ -31,7 +31,17 @@ it('isolates limits per thread, validates choices and requires namespace access'
             expect((await save(n)).status).toBe(200)
             expect(await (await app.request(a)).json()).toEqual({ tokens: n, progress: null })
         }
-        expect(await (await app.request(b)).json()).toEqual({ tokens: 32768, progress: null })
+        const idle = { tokens: 32768, progress: null }
+        expect(await (await app.request(b)).json()).toEqual(idle)
+        const file = join(root, 'deepseek1214', 'lanes.json')
+        const lanes = { active: 2, limit: 3, queued: 1, connections: 2, waiting: 0, warming: false }
+        await writeFile(file, JSON.stringify({ ...lanes, updated: Date.now(), private: 'do not return' }))
+        expect(await (await app.request(b)).json()).toEqual({ ...idle, lanes })
+        for (const data of ['{', JSON.stringify({ ...lanes, updated: Date.now() - 30000 }),
+            JSON.stringify({ ...lanes, active: -1, updated: Date.now() })]) {
+            await writeFile(file, data)
+            expect(await (await app.request(b)).json()).toEqual(idle)
+        }
     } finally {
         await rm(root, { recursive: true, force: true })
     }

@@ -33,6 +33,7 @@ function healthDisplayChanged(
     }
 
     return before.load1m !== after.load1m
+        || (after.recentUsage !== undefined && after.collectedAt !== before.collectedAt)
         || before.cpuPercent !== after.cpuPercent
         || before.memoryPercent !== after.memoryPercent
         || before.cpuCount !== after.cpuCount

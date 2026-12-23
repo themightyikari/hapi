@@ -116,6 +116,9 @@ export class SharedCodexQueue {
         const next = this.operations.catch(() => {}).then(work); this.operations = next; return next;
     }
     owns(id: string): boolean { return id in this.entries; }
+    hasUnsettledInput(): boolean {
+        return Object.values(this.entries).some(e => e.state === 'unknown' || e.state === 'queued');
+    }
     state(id: string): Entry['state'] | undefined { return this.entries[id]?.state; }
 
     private nativeIdFor(entry: Entry): string | undefined {

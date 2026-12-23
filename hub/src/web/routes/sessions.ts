@@ -1,4 +1,5 @@
-import { compareSessionSummaries } from '@hapi/protocol'
+import { NativeThreadLoadedError } from '../../sync/nativeHandoff'
+import { compareSessionSummaries, DshPermissionChangeSchema } from '@hapi/protocol'
 import {
     ATTACHED_JOB_STALE_MS,
     AcknowledgeModelErrorRequestSchema,
@@ -15,9 +16,9 @@ import {
     BranchConversationRequestSchema,
     ImplementCodexPlanRequestSchema,
     InitChunkedUploadRequestSchema,
-    getPermissionModesForFlavor,
+    getLivePermissionModesForFlavor,
     isLiveLifecycleState,
-    isPermissionModeAllowedForFlavor,
+    isLivePermissionModeAllowedForFlavor,
     RenameSessionRequestSchema,
     resolveMaxUploadBytes,
     SetSessionPinnedRequestSchema,
@@ -62,6 +63,7 @@ import {
     MAX_CONTENT_SEARCH_SESSION_SCOPE_BYTES,
     serializeContentSearchSessionIds
 } from '../../store/messageContentSearch'
+import { NativeAction } from '@hapi/protocol'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
 import { requireSessionFromParam, requireSyncEngine } from './guards'
 
@@ -223,6 +225,47 @@ export function createSessionsRoutes(
     const app = new Hono<WebAppEnv>()
     registerDeepSeekReplies(app, getSyncEngine, () => getConfiguration().dataDir)
     const isGithubPrAwarenessEnabled = options.isGithubPrAwarenessEnabled ?? defaultGithubPrAwarenessEnabled
+
+    app.get('/native-handoffs', (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+        const manager = engine.nativeHandoff
+        if (!manager) return c.json({ enabled: false, locations: [] })
+        const locations = engine.getSessionsByNamespace(c.get('namespace')).map(s => manager.describe(s)).filter(Boolean)
+        return c.json({ enabled: true, locations })
+    })
+
+    app.get('/sessions/:id/transfer-storage', async c => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+        const session = requireSessionFromParam(c, engine, { requireActive: false })
+        if (session instanceof Response) return session
+        if (session.sessionId !== c.req.param('id')) return c.json({ error: 'Session moved' }, 409)
+        const storage = await engine.nativeHandoff?.storage(session.sessionId, c.get('namespace')).catch(() => null)
+        return c.json({ storage: storage ?? null })
+    })
+
+    app.post('/sessions/:id/native-handoff', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+        const manager = engine.nativeHandoff
+        if (!manager) return c.json({ error: 'Handoff is disabled' }, 409)
+        const session = requireSessionFromParam(c, engine, { requireActive: false })
+        if (session instanceof Response) return session
+        if (session.sessionId !== c.req.param('id')) return c.json({ error: 'Session moved. Refresh and try again.' }, 409)
+        const body = await c.req.json().catch(() => null)
+        const action = NativeAction.safeParse(body?.action)
+        if (!action.success) return c.json({ error: 'Invalid action' }, 400)
+        try {
+            await manager.act(session.sessionId, c.get('namespace'), action.data)
+            return c.json({ ok: true })
+        } catch (e) {
+            if (e instanceof NativeThreadLoadedError) {
+                return c.json({ error: e.message, code: 'native_thread_loaded' }, 409)
+            }
+            return c.json({ error: e instanceof Error ? e.message : 'Could not verify handoff' }, 409)
+        }
+    })
 
     app.get('/sessions', (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
@@ -692,10 +735,17 @@ export function createSessionsRoutes(
         }
 
         const { permissionMode } = parsed.data
+        const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
         if (permissionMode !== undefined) {
-            const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
-            if (!isPermissionModeAllowedForFlavor(permissionMode, flavor)) {
+            const storedPreset = flavor === 'dsh' && (permissionMode === 'read-only' || permissionMode === 'yolo')
+                && permissionMode === sessionResult.session.permissionMode
+            if (!storedPreset && !isLivePermissionModeAllowedForFlavor(permissionMode, flavor)) {
                 return c.json({ error: 'Invalid permission mode for session flavor' }, 400)
+            }
+            // Send and dictation echo the browser's last known preference.
+            // A stale browser must never re-enable automatic approvals.
+            if (flavor === 'dsh' && permissionMode !== (sessionResult.session.permissionMode ?? 'default')) {
+                return c.json({ error: 'DSH permission mode changed. Refresh this chat before resuming.' }, 409)
             }
         }
 
@@ -703,7 +753,7 @@ export function createSessionsRoutes(
         const result = await engine.resumeSession(
             sessionResult.sessionId,
             namespace,
-            permissionMode !== undefined ? { permissionMode } : undefined
+            permissionMode !== undefined && flavor !== 'dsh' ? { permissionMode } : undefined
         )
         if (result.type === 'error') {
             const status = result.code === 'no_machine_online' ? 503
@@ -1461,13 +1511,17 @@ export function createSessionsRoutes(
         const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
         const mode = parsed.data.mode
 
-        const allowedModes = getPermissionModesForFlavor(flavor)
+        const allowedModes = getLivePermissionModesForFlavor(flavor)
         if (allowedModes.length === 0) {
             return c.json({ error: 'Permission mode not supported for session flavor' }, 400)
         }
 
-        if (!isPermissionModeAllowedForFlavor(mode, flavor)) {
+        if (!isLivePermissionModeAllowedForFlavor(mode, flavor)) {
             return c.json({ error: 'Invalid permission mode for session flavor' }, 400)
+        }
+        // Archived sessions have no worker to protect a launch-only sandbox preset.
+        if (flavor === 'dsh' && (sessionResult.session.permissionMode === 'read-only' || sessionResult.session.permissionMode === 'yolo')) {
+            return c.json({ error: 'DSH sandbox presets cannot be changed during a session' }, 409)
         }
         if (flavor === 'opencode' && mode === 'plan' && sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
             return c.json({ error: 'OpenCode plan mode is only supported for remote sessions' }, 409)
@@ -2618,6 +2672,21 @@ export function createSessionsRoutes(
                 success: false,
                 error: error instanceof Error ? error.message : 'Failed to list Grok models'
             }, 500)
+        }
+    })
+
+    app.post('/sessions/:id/dsh-permissions', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+        const result = requireSessionFromParam(c, engine, { requireActive: true })
+        if (result instanceof Response) return result
+        if (result.session.metadata?.flavor !== 'dsh') return c.json({ error: 'Expected a DSH session' }, 400)
+        const change = DshPermissionChangeSchema.safeParse(await c.req.json().catch(() => null))
+        if (!change.success) return c.json({ error: 'Invalid DSH settings or missing full access confirmation' }, 400)
+        try {
+            return c.json(await engine.setDshPermissions(result.sessionId, change.data))
+        } catch (error) {
+            return c.json({ error: error instanceof Error ? error.message : 'Could not update DSH settings' }, 409)
         }
     })
 

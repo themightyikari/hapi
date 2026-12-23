@@ -24,7 +24,6 @@ import type {
 } from '@hapi/protocol/localTranscript'
 import type { MachineCapability } from '@hapi/protocol/runnerCapabilities'
 import type { SyncEngine } from '../../../sync/syncEngine'
-import { truncateOversizedMessageContent } from '../../../store/contentCodec'
 import { normalizeComparableText, stableSerializeContent } from './compare'
 
 /**
@@ -36,6 +35,7 @@ import { normalizeComparableText, stableSerializeContent } from './compare'
 export type LocalSessionNativeIdKey =
     | 'piSessionId'
     | 'opencodeSessionId'
+    | 'dshSessionId'
     | 'claudeSessionId'
     | 'claudeSessionIdHistory'
     | 'codexSessionId'
@@ -89,7 +89,7 @@ export type HubLocalSessionSource = {
     /** Codex request flag yolo -> metadata.preferredPermissionMode. */
     requestMetadata?: (body: Record<string, unknown>) => Record<string, unknown>
     /** Optional hub-owned timestamp used to label imported sessions. */
-    importTimestampKey?: 'codexImportedAt'
+    importTimestampKey?: 'codexImportedAt' | 'dshImportedAt'
 }
 
 /** True when the machine advertises the source's required capability. */
@@ -104,13 +104,9 @@ export function machineSupportsLocalSessionImport(source: HubLocalSessionSource,
 /**
  * Codex compare key: only user text and assistant reply text are compared, so
  * live HAPI rows and re-converted transcripts compare equal; user text is
- * trailing-whitespace insensitive. Stored rows are truncated at ingest
- * (contentCodec) while transcripts arrive in full; truncation is idempotent,
- * so applying it here keeps both sides canonical. Duplicate handling
- * happens in the matcher, not here.
+ * trailing-whitespace insensitive. The matcher handles legacy shortened rows.
  */
-export function codexCompareKey(content: unknown): string | null {
-    const canonical = truncateOversizedMessageContent(content)
+export function codexCompareKey(canonical: unknown): string | null {
     const record = canonical !== null && typeof canonical === 'object' && !Array.isArray(canonical)
         ? canonical as Record<string, unknown>
         : null
@@ -220,6 +216,19 @@ export const OPENCODE_LOCAL_SESSION_SOURCE: HubLocalSessionSource = {
             ? opencodeToTranscript(raw as OpencodeLocalSessionWithMessages)
             : opencodeToTranscriptSummary(raw as OpencodeLocalSessionSummary)
     }
+}
+
+export const DSH_LOCAL_SESSION_SOURCE: HubLocalSessionSource = {
+    flavor: 'dsh',
+    displayName: 'DSH',
+    routeBase: 'dsh',
+    nativeIdKeys: ['dshSessionId'],
+    match: { strategy: 'anchored' },
+    lifecycleOnCreate: 'archived',
+    batch: 'continue',
+    importLimit: 1,
+    importTimestampKey: 'dshImportedAt',
+    requiredMachineCapability: MACHINE_CAPABILITIES.LocalSessionImport
 }
 
 export const CLAUDE_LOCAL_SESSION_SOURCE: HubLocalSessionSource = {
