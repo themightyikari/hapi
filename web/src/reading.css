@@ -82,7 +82,7 @@
     border-radius: inherit;
 }
 .session-rail .session-row-header .truncate[title] {
-    font-size: .9375rem;
+    font-size: var(--reading-list, 15px);
     line-height: 1.45;
     opacity: .92;
 }
@@ -99,7 +99,7 @@
     border-radius: .625rem;
 }
 .session-rail .session-list-new-button:hover { background-color: color-mix(in srgb, var(--reading-accent) 22%, transparent); }
-.session-rail .text-xs.font-semibold { font-size: .8375rem; letter-spacing: .01em; }
+.session-rail .text-xs.font-semibold { font-size: max(8px, calc(var(--reading-list, 15px) * .9)); letter-spacing: .01em; }
 .session-rail .session-list-scrollbar-left { padding-inline: .35rem; }
 .session-rail .session-row-quick-action { top: .52rem; }
 div.sidebar-resize-handle:not(:hover):not([data-dragging]) {
@@ -225,7 +225,12 @@ div.sidebar-resize-handle:not(:hover):not([data-dragging]) {
 }
 .session-rail .group\/project:not(:hover) { background-color: var(--rail-bg); }
 .session-rail .group\/project .font-semibold { color: var(--app-hint); font-weight: 550; }
-.session-rail .session-row-header .text-xs { font-size: .78rem; }
+.session-rail .session-row-header .text-xs,
+.session-rail .session-list-item .text-xs,
+.session-rail .session-list-scrollbar-left .text-\[11px\] {
+    font-size: max(8px, calc(var(--reading-list, 15px) * .8));
+    line-height: 1.35;
+}
 .session-rail .session-row-header .truncate[title].opacity-50 { opacity: .78; }
 .chat-workspace .composer-surface [data-testid="composer-toolbar-items"] button:not(:disabled):not(:hover) {
     color: color-mix(in srgb, var(--app-fg) 82%, transparent);
@@ -285,7 +290,7 @@ div.sidebar-resize-handle:not(:hover):not([data-dragging]) {
     .chat-header > .max-w-content:first-child > .reading-trigger {
         grid-area: 1 / -4 / 2 / -2;
         width: 74px;
-        font-size: min(.82rem, 14px);
+        font-size: clamp(12px, .82rem, 14px);
         padding: 0 3px;
     }
     .chat-header button[aria-haspopup="menu"] { grid-area: 1 / -2 / 2 / -1; }
@@ -307,7 +312,7 @@ div.sidebar-resize-handle:not(:hover):not([data-dragging]) {
     min-height: 32px;
     padding: .3rem .6rem;
     cursor: pointer;
-    font: 600 .85rem/1.15 var(--reading-sans);
+    font: 600 max(12px, .85rem)/1.15 var(--reading-sans);
     background: color-mix(in srgb, var(--reading-accent) 10%, transparent);
     border: 1px solid color-mix(in srgb, var(--reading-accent) 24%, transparent);
     color: var(--reading-accent);
@@ -329,7 +334,19 @@ div.sidebar-resize-handle:not(:hover):not([data-dragging]) {
     border-radius: 16px;
     padding: 0 16px 16px;
 }
-.reading-panel .reading-controls { gap: .58rem; }
+.reading-panel .reading-controls { gap: max(7px, .58rem); font-size: max(14px, .90625rem); }
+.reading-panel .reading-title strong, .reading-panel .reading-faces button[data-face="serif"] { font-size: max(15px, 1rem); }
+.reading-panel .reading-title button { font-size: max(14px, .875rem); }
+.reading-panel .reading-close svg { width: 16px; height: 16px; }
+.reading-panel .reading-faces button { min-height: max(30px, 2.2rem); }
+.reading-panel .reading-track button {
+    width: max(30px, 2rem);
+    height: max(30px, 2rem);
+    font-size: max(16px, 1.125rem);
+}
+.reading-panel .reading-track input { min-height: 30px; }
+.reading-panel .reading-track input::-moz-range-thumb { width: max(14px, 1.05rem); height: max(14px, 1.05rem); }
+.reading-panel .reading-track input::-webkit-slider-thumb { width: max(14px, 1.05rem); height: max(14px, 1.05rem); }
 .reading-panel .reading-title {
     position: sticky;
     top: 0;

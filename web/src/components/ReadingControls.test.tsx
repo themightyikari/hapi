@@ -13,6 +13,43 @@ describe('Reading controls', () => {
         initializeReading()
     })
 
+    it('changes only the chat list and preserves its size across presets and remounts', () => {
+        localStorage.setItem('hapi-reading', JSON.stringify({ size: 19, code: 15, spacing: 150 }))
+        initializeReading()
+        const view = render(<ReadingControls />)
+        const list = screen.getByRole('slider', { name: 'reading.list' })
+        expect(list).toHaveValue('15')
+        fireEvent.change(list, { target: { value: '22' } })
+        expect(style.getPropertyValue('--reading-list')).toBe('22px')
+        expect(style.getPropertyValue('--reading-size')).toBe('19')
+        expect(style.getPropertyValue('--app-font-scale')).toBe('1')
+        expect(style.getPropertyValue('--reading-code')).toBe('15px')
+        fireEvent.click(screen.getByRole('button', { name: 'reading.compact' }))
+        view.unmount()
+        initializeReading()
+        render(<ReadingControls />)
+        expect(screen.getByRole('slider', { name: 'reading.list' })).toHaveValue('22')
+        fireEvent.click(screen.getByRole('button', { name: 'reading.reset' }))
+        expect(style.getPropertyValue('--reading-list')).toBe('15px')
+    })
+
+    it('accepts and restores the new lower end of every range', () => {
+        const view = render(<ReadingControls />)
+        const mins = { text: 8, list: 8, code: 8, spacing: 100, gap: 0, width: 320, scale: 50 }
+        for (const [key, min] of Object.entries(mins)) {
+            const slider = screen.getByRole('slider', { name: 'reading.' + key })
+            expect(slider).toHaveAttribute('min', String(min))
+            fireEvent.change(slider, { target: { value: String(min) } })
+        }
+        view.unmount()
+        initializeReading()
+        render(<ReadingControls />)
+        for (const [key, min] of Object.entries(mins)) {
+            expect(screen.getByRole('slider', { name: 'reading.' + key })).toHaveValue(String(min))
+            expect(screen.getByRole('button', { name: 'reading.' + key + ' −' })).toBeDisabled()
+        }
+    })
+
     it('applies presets independently of app scale, typeface and reading width', () => {
         const view = render(<ReadingControls />)
         const click = (name: string) => fireEvent.click(screen.getByRole('button', { name: 'reading.' + name }))

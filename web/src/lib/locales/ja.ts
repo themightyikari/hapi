@@ -1177,6 +1177,7 @@ export default {
   'monitor.samples': 'サンプル数',
   'monitor.updated': '計測時刻',
   'reading.options': 'フォント',
+  'reading.list': 'チャット一覧',
   'reading.code': 'コードの文字サイズ',
   'reading.gap': 'メッセージの間隔',
   'reading.presets': '表示プリセット',

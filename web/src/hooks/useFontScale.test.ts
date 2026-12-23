@@ -13,6 +13,9 @@ describe('useFontScale', () => {
 
     it('offers 130% alongside the existing sizes', () => {
         expect(getFontScaleOptions()).toEqual([
+            { value: 0.5, label: '50%' },
+            { value: 0.6, label: '60%' },
+            { value: 0.7, label: '70%' },
             { value: 0.8, label: '80%' },
             { value: 0.9, label: '90%' },
             { value: 1, label: '100%' },
@@ -22,7 +25,7 @@ describe('useFontScale', () => {
         ])
     })
 
-    it.each([1.3] as const)('applies scale %s and restores it on startup and remount', (scale) => {
+    it.each([0.5, 0.55, 0.65, 0.75, 1.3] as const)('applies scale %s and restores it on startup and remount', (scale) => {
         const { result, unmount } = renderHook(() => useFontScale())
         act(() => result.current.setFontScale(scale))
 

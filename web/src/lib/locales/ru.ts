@@ -1081,6 +1081,7 @@ export default {
   'monitor.samples': 'Замеры',
   'monitor.updated': 'Измерено',
   'reading.options': 'Шрифт',
+  'reading.list': 'Список чатов',
   'reading.code': 'Размер кода',
   'reading.gap': 'Интервал сообщений',
   'reading.presets': 'Режим чтения',

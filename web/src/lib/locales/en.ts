@@ -1248,6 +1248,7 @@ export default {
   'monitor.samples': 'Samples',
   'monitor.updated': 'Sampled',
   'reading.options': 'Font',
+  'reading.list': 'Chat list',
   'reading.code': 'Code size',
   'reading.gap': 'Message spacing',
   'reading.presets': 'Reading presets',

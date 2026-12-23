@@ -1,7 +1,7 @@
 import * as Popover from '@radix-ui/react-popover'
 import { CloseIcon } from '@/components/icons'
 import { useFontScale, type FontScale } from '@/hooks/useFontScale'
-import { readingDefaults, useReading } from '@/hooks/useReading'
+import { readingDefaults, readingRanges, useReading } from '@/hooks/useReading'
 import { useTranslation } from '@/lib/use-translation'
 
 function Slider({ label, value, unit, min, max, step, change }: {
@@ -62,11 +62,13 @@ export function ReadingControls({ inPopover = false }: { inPopover?: boolean }) 
                         onClick={() => setReading({ ...reading, ...p })}>{t('reading.' + name)}</button>
                 })}
             </div>
-            <Slider label={t('reading.text')} value={reading.size} unit=" px" min={14} max={26} step={1}
+            <Slider label={t('reading.text')} value={reading.size} unit=" px" {...readingRanges.size}
                 change={size => setReading({ ...reading, size })} />
-            <Slider label={t('reading.scale')} value={Math.round(fontScale * 100)} unit="%" min={80} max={130} step={5}
+            <Slider label={t('reading.list')} value={reading.list} unit=" px" {...readingRanges.list}
+                change={list => setReading({ ...reading, list })} />
+            <Slider label={t('reading.scale')} value={Math.round(fontScale * 100)} unit="%" min={50} max={130} step={5}
                 change={scale => setFontScale((scale / 100) as FontScale)} />
-            <Slider label={t('reading.code')} value={reading.code} unit=" px" min={11} max={24} step={1}
+            <Slider label={t('reading.code')} value={reading.code} unit=" px" {...readingRanges.code}
                 change={code => setReading({ ...reading, code })} />
             <div className="reading-faces" role="group" aria-label={t('reading.font')}>
                 {(['sans', 'serif', 'mono'] as const).map(font => (
@@ -74,12 +76,12 @@ export function ReadingControls({ inPopover = false }: { inPopover?: boolean }) 
                         onClick={() => setReading({ ...reading, font })}>{t(`reading.${font}`)}</button>
                 ))}
             </div>
-            <Slider label={t('reading.spacing')} value={reading.spacing} unit="%" min={135} max={200} step={5}
+            <Slider label={t('reading.spacing')} value={reading.spacing} unit="%" {...readingRanges.spacing}
                 change={spacing => setReading({ ...reading, spacing })} />
-            <Slider label={t('reading.gap')} value={reading.gap} unit=" px" min={4} max={32} step={1}
+            <Slider label={t('reading.gap')} value={reading.gap} unit=" px" {...readingRanges.gap}
                 change={gap => setReading({ ...reading, gap })} />
             <div className="reading-width">
-                <Slider label={t('reading.width')} value={reading.width} unit=" px" min={600} max={1200} step={20}
+                <Slider label={t('reading.width')} value={reading.width} unit=" px" {...readingRanges.width}
                     change={width => setReading({ ...reading, width })} />
             </div>
         </div>
